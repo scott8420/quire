@@ -84,7 +84,7 @@ file contents and nothing else moves.
 
 ## App id
 
-`io.github.example.Quire`, inherited from the spine. It appears in three places
+`io.github.scott8420.Quire`, inherited from the spine. It appears in three places
 that must move together: `App::App()`, the `add_resource_path` call in
 `App::on_activate`, and the `<gresource prefix=...>` in
 `resources/quire.gresource.xml`. Change it when the repo has a real home.
