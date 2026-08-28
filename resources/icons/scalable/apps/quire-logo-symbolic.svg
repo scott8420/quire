@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- PLACEHOLDER. A quire: one sheet folded open at the spine, lying on the
+       rest of the gathering. currentColor throughout, so GTK's symbolic
+       pipeline recolours it to the theme foreground.
+
+       Scott replaces this with the real mark. The filename, the gresource entry
+       and the set_icon_name("quire-logo-symbolic") call are the contract: swap
+       the file contents and nothing else has to move. -->
+  <g fill="currentColor">
+    <!-- The open sheet: two leaves meeting at the fold. The fold is a gap
+         rather than a stroke, so it survives down to 16px. -->
+    <path d="M7.45 2.80
+             C5.70 2.03 3.60 1.80 1.75 2.07
+             C1.42 2.11 1.20 2.33 1.20 2.58
+             L1.20 8.45
+             C1.20 8.76 1.56 8.99 1.95 8.94
+             C3.60 8.75 5.85 8.98 7.45 9.65
+             Z"/>
+    <path d="M8.55 2.80
+             C10.30 2.03 12.40 1.80 14.25 2.07
+             C14.58 2.11 14.80 2.33 14.80 2.58
+             L14.80 8.45
+             C14.80 8.76 14.44 8.99 14.05 8.94
+             C12.40 8.75 10.15 8.98 8.55 9.65
+             Z"/>
+    <!-- The rest of the gathering underneath, inset, with real gaps: the icon
+         should say "a stack of folded sheets", not "a book". -->
+    <rect x="2.40" y="11.00" width="11.20" height="1.50" rx="0.75"/>
+    <rect x="3.70" y="13.40" width="8.60"  height="1.50" rx="0.75"/>
+  </g>
+</svg>
