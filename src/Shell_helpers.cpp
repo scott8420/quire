@@ -1,9 +1,13 @@
 #include "Shell.hpp"
 #include "PageView.hpp"
 #include "ThumbStrip.hpp"
+#include "ImposedView.hpp"
 #include "Log.hpp"
 #include "core/Recents.hpp"
 #include "core/TargetAdvisor.hpp"
+#include "core/Creep.hpp"
+#include "core/Paper.hpp"
+#include "core/Press.hpp"
 
 #include <gtkmm/label.h>
 #include <giomm/menuitem.h>
@@ -11,6 +15,9 @@
 #include <glibmm/miscutils.h>
 #include <glibmm/variant.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 
@@ -116,6 +123,7 @@ void Shell::open_pdf(const std::string& path) {  // helper: load + wire every su
         m_prev_button.set_sensitive(false);
         m_next_button.set_sensitive(false);
         refresh_targets();
+        rebuild_imposition();   // there is nothing to impose, and that is a state
         return;
     }
 
@@ -135,6 +143,7 @@ void Shell::open_pdf(const std::string& path) {  // helper: load + wire every su
         m_syncing = false;
     }
     refresh_targets();
+    rebuild_imposition();
 }
 
 void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
@@ -169,6 +178,18 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
 
     if (m_page_view)   m_page_view->set_page(m_page);
     if (m_thumb_strip) m_thumb_strip->set_current(m_page);
+
+    // The imposed view follows the page, ONE WAY. Picking a page is picking a
+    // sheet -- that is what ImposedBook::locate is for -- but stepping sheets
+    // does not move the book's page, because a sheet carries two pages and
+    // choosing one of them for Scott would be the surface making a decision it
+    // has no basis for.
+    int side = 0;
+    bool is_left = false;
+    if (!m_book.empty() && m_book.locate(m_page, side, is_left) && side != m_side) {
+        m_side = side;
+        sync_imposed_ui();
+    }
 }
 
 void Shell::refresh_targets() {  // helper: re-run the advisor and repaint it
@@ -260,6 +281,259 @@ core::BindingMethod Shell::plan_binding() const {  // helper: the dropdown, deco
     // are reporting.
     return m_binding_drop.get_selected() == 0 ? core::BindingMethod::Sewn
                                               : core::BindingMethod::Perfect;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// s005 -- the imposition, and the surface that shows it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+// Two decimals of a point. A point is 1/72 in; the second decimal is a third of
+// a micron of paper and is there so a number that is nearly the threshold reads
+// as nearly the threshold rather than rounding to it. (70lb text at 16pp is
+// 1.512pt against a 1.50pt line -- twelve thousandths over, and the report has
+// to be able to SHOW that rather than print "1.5 vs 1.5".)
+std::string pt(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.2f", v);
+    return buf;
+}
+std::string inches_of(double v_pt) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.2f", v_pt / 72.0);
+    return buf;
+}
+}  // namespace
+
+const core::Paper* Shell::imposition_paper() const {  // helper: decode the stock dropdown
+    const auto& stock = core::paper_stock();
+    const std::size_t i = m_stock_drop.get_selected();
+    return i < stock.size() ? &stock[i] : nullptr;
+}
+
+const core::Press* Shell::imposition_press() const {  // helper: decode the press dropdown
+    const auto& presses = core::press_profiles();
+    const std::size_t i = m_press_drop.get_selected();
+    return i < presses.size() ? &presses[i] : nullptr;
+}
+
+void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to the view
+    m_book = core::ImposedBook{};
+    m_side = 0;
+    m_source_sizes   = PdfDoc::SourceSizes::NoDocument;
+    m_first_odd_page = 0;
+    if (m_imposed_view) m_imposed_view->set_book(nullptr);
+
+    if (!m_pdf.is_open()) { sync_imposed_ui(); return; }
+
+    // THE SWEEP. `core::impose` takes ONE source page size for the whole book,
+    // so a document whose pages disagree would be imposed as though they did
+    // not -- and the first anyone would know is a misbound gathering. The view
+    // has to ask for a size anyway; this is that ask, made honestly. The
+    // imposition still runs on page 1's size, because refusing to draw would
+    // tell Scott less than drawing and saying so.
+    double sw = 0, sh = 0;
+    m_source_sizes = m_pdf.page_size_sweep(sw, sh, m_first_odd_page);
+    if (m_source_sizes == PdfDoc::SourceSizes::NoDocument || sw <= 0.0 || sh <= 0.0) {
+        sync_imposed_ui();
+        return;
+    }
+
+    // The plan comes from the SAME advisor call the preview's document line
+    // uses, so the signature size Scott reads on one page is the signature size
+    // the other page imposes. One fact, three surfaces.
+    core::ExtentReport r;
+    if (!core::assess_extent(m_pdf.pages(), plan_binding(), r)) {
+        sync_imposed_ui();
+        return;
+    }
+    const core::SignaturePlan plan = core::build_plan(r.plan.sizes, m_pdf.pages());
+
+    const core::Paper* paper = imposition_paper();
+    const core::Press* press = imposition_press();
+    if (!paper || !press) { sync_imposed_ui(); return; }
+
+    core::ImposeOptions opts;
+    opts.source_width_pt  = sw;
+    opts.source_height_pt = sh;
+    m_book = core::impose(plan, *paper, *press, opts);
+
+    if (m_imposed_view) {
+        m_imposed_view->set_document(&m_pdf);
+        m_imposed_view->set_book(&m_book);
+    }
+
+    // Land on the sheet carrying the page Scott is looking at. This is the
+    // question ImposedBook::locate exists to answer, and it is the moment the
+    // two numbering schemes become legible: go to page 2 in the strip, come
+    // here, and it is the BACK of the sheet carrying page 15.
+    int side = 0;
+    bool is_left = false;
+    if (m_book.locate(m_page, side, is_left)) m_side = side;
+
+    if (auto lg = log::get(log::Area::Shell))
+        lg->info("impose: {} -> {} sides, fit={}, min gutter {}pt, creep {}",
+                 plan.summary(), m_book.side_count(),
+                 core::sheet_fit_name(m_book.fit), pt(m_book.min_gutter_pt),
+                 m_book.creep_applied ? "applied" : "not applied");
+
+    sync_imposed_ui();
+}
+
+void Shell::sync_imposed_ui() {  // helper: sheet label, nav sensitivity, the report line
+    const bool have = !m_book.empty();
+
+    m_sheet_prev.set_sensitive(have && m_side > 0);
+    m_sheet_next.set_sensitive(have && m_side < m_book.side_count() - 1);
+    m_sig_prev.set_sensitive(have);
+    m_sig_next.set_sensitive(have);
+
+    if (!have) {
+        m_sheet_label.set_markup("<i>Nothing imposed.</i>");
+        m_report_label.set_markup(
+            m_pdf.is_open()
+                ? "<i>This document does not gather into signatures under the "
+                  "current binding, so there is nothing to lay on a sheet.</i>"
+                : "<i>Open a PDF to see it imposed. This page shows one side of "
+                  "one sheet as it will print \u2014 the fold down the middle, and "
+                  "each slot labelled with the source page it carries.</i>");
+        if (m_imposed_view) m_imposed_view->set_side(0);
+        return;
+    }
+
+    m_side = std::clamp(m_side, 0, m_book.side_count() - 1);
+    const core::ImposedSheet& sheet = m_book.sheets[static_cast<std::size_t>(m_side)];
+
+    // Signature count is taken off the LAST side rather than held separately --
+    // one fact, read where it lives.
+    const int sig_count = m_book.sheets.back().signature_index + 1;
+    m_sheet_label.set_markup(
+        "<b>" + Glib::Markup::escape_text(sheet.label(sig_count)) + "</b>" +
+        "   \u00b7   side " + std::to_string(m_side + 1) + " of " +
+        std::to_string(m_book.side_count()));
+
+    if (m_imposed_view) m_imposed_view->set_side(m_side);
+
+    const core::Paper* paper = imposition_paper();
+    const core::Press* press = imposition_press();
+
+    // ── The report line, and it is honest ───────────────────────────────────
+    // Every fact here is one the paper will make Scott care about. Nothing is
+    // suppressed for reading nicely, and the thing that has never been measured
+    // says so in those words.
+    std::string out;
+
+    // 1. The source pages, and whether asking for ONE size was even legitimate.
+    const double src_w = sheet.left.width_pt, src_h = sheet.left.height_pt;
+    out += "Source pages " + pt(src_w) + " \u00d7 " + pt(src_h) + " pt (" +
+           inches_of(src_w) + " \u00d7 " + inches_of(src_h) + " in)";
+    if (m_source_sizes == PdfDoc::SourceSizes::Mixed) {
+        out += " \u2014 <b>but the pages are not all the same size.</b> Page " +
+               std::to_string(m_first_odd_page) +
+               " is the first that disagrees. The whole book is imposed on page "
+               "1's size, which is a misbind waiting to happen: check the "
+               "document before this goes on paper.";
+    } else {
+        out += " \u2014 all pages the same size.";
+    }
+    out += "\n";
+
+    // 2. The sheet, the stock, and the fit verdict -- three states, and the
+    //    middle one is Scott's normal case.
+    out += "Sheet " + pt(sheet.width_pt) + " \u00d7 " + pt(sheet.height_pt) +
+           " pt on " +
+           Glib::Markup::escape_text(paper ? paper->name : "unknown stock") +
+           " \u2014 <b>" +
+           Glib::Markup::escape_text(core::sheet_fit_name(m_book.fit)) +
+           "</b>";
+    if (m_book.fit == core::SheetFit::Slack)
+        out += " (" + pt(m_book.slack_x_pt) + " pt across, " +
+               pt(m_book.slack_y_pt) + " pt up, per page).";
+    else
+        out += ".";
+    out += "\n";
+
+    // 3. Creep -- the value ALWAYS, and the verdict separately, so a shift that
+    //    was computed and declined reads as a decision and not as a mystery.
+    out += "Creep: ";
+    if (!paper || !paper->has_caliper()) {
+        out += "<b>not measurable</b> \u2014 this stock has no caliper recorded, "
+               "so no push-out was computed.";
+    } else {
+        // The evidence for THIS gathering, from core/Creep -- the same call the
+        // engine made, so the number on screen is the number that placed the
+        // pages.
+        core::Signature here;
+        here.pages      = sheet.signature_pages;
+        here.start_page = 1;
+        const core::CreepReport cr = core::creep_for(here, *paper);
+        out += "computed " + pt(cr.max_shift_pt) + " pt across " +
+               std::to_string(sheet.sheets_in_signature) + " sheets, threshold " +
+               pt(core::kCreepThresholdPt) + " pt \u2014 <b>" +
+               (m_book.creep_applied ? "applied" : "not applied") + "</b>";
+        if (m_book.creep_applied)
+            out += ", largest shift on this book " + pt(m_book.max_creep_pt) + " pt.";
+        else
+            out += ".";
+    }
+    out += "\n";
+
+    // 4. The gutter, signed. Negative means a page box crossed the fold, which
+    //    on an exactly-filling sheet with creep on it WILL. Reported, never
+    //    clamped -- and still open as a binder's call.
+    out += "Closest approach to the fold: <b>" + pt(m_book.min_gutter_pt) +
+           " pt</b>";
+    if (m_book.min_gutter_pt < 0.0) {
+        // NAME THE CAUSE. Two different things push a page box over the fold on
+        // an exactly-filling sheet, and they are not the same decision: creep is
+        // a compensation Quire chose to apply, the back offset is a registration
+        // correction Scott measured off the press. Reporting the number without
+        // saying which one moved it invites the wrong fix.
+        const bool by_offset = press && press->duplex && !press->back_offset.is_zero();
+        out += " \u2014 negative: at least one page box crosses the fold";
+        if (m_book.creep_applied && by_offset)
+            out += ", from creep compensation and the back registration offset "
+                   "together.";
+        else if (m_book.creep_applied)
+            out += ". On an exactly-filling sheet that is what compensating creep "
+                   "costs.";
+        else if (by_offset)
+            out += " \u2014 <b>and it is the back offset, not creep.</b> The whole "
+                   "back side shifts " + pt(press->back_offset.dx_pt) +
+                   " pt to register against the front, so on a sheet with no slack "
+                   "one page moves that far over the fold and the other gains the "
+                   "same gutter.";
+        else
+            out += ".";
+        out += " Whether to accept it is yours, not the engine's.";
+    } else {
+        out += ".";
+    }
+    out += "\n";
+
+    // 5. The duplex turn. Last, because it is the one that costs a whole
+    //    gathering when it is wrong, and because Unknown is a real third state
+    //    that must not be reported as though it had been checked.
+    if (press) {
+        out += Glib::Markup::escape_text(press->name) + ": ";
+        if (!press->duplex) {
+            out += "<b>not a duplex press</b> \u2014 back sides carry no "
+                   "registration offset here.";
+        } else {
+            out += "back offset " + pt(press->back_offset.dx_pt) + ", " +
+                   pt(press->back_offset.dy_pt) + " pt; duplex back turn is <b>" +
+                   Glib::Markup::escape_text(core::duplex_back_name(press->back_turn)) +
+                   "</b>";
+            if (press->back_turn == core::DuplexBack::Unknown)
+                out += " \u2014 <b>never measured.</b> Laid out as aligned so there "
+                       "is something to draw. If the press turns the sheet the "
+                       "other way, every back side prints upside down.";
+            else
+                out += ".";
+        }
+    }
+
+    m_report_label.set_markup(out);
 }
 
 }  // namespace quire

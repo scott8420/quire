@@ -7,6 +7,7 @@
 
 #include "PdfDoc.hpp"
 #include "core/Binding.hpp"
+#include "core/Imposition.hpp"
 
 #include <memory>
 #include <string>
@@ -53,6 +54,7 @@ class AboutWindow;
 class ShortcutsDialog;
 class PageView;
 class ThumbStrip;
+class ImposedView;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -67,6 +69,7 @@ private:
     void build_pages();                          // category: zone: the pattern pages
     void build_preview_page();                   // category: zone: PDF review + thumbnail strip (req 1, 2)
     void build_plan_page();                      // category: zone: the target advisor
+    void build_imposed_page();                   // category: zone: the imposed sheets (req 3)
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
 
     // ── bindings ───────────────────────────────────────────────────────────
@@ -78,6 +81,9 @@ private:
     void on_page_step(int delta);                // category: handler: relative page move
     void on_page_jump(int page);                 // category: handler: absolute page move
     void on_recent_clear();                      // category: handler: empty the recents list
+    void on_sheet_step(int delta);               // category: handler: relative printed-SIDE move
+    void on_signature_step(int delta);           // category: handler: jump a whole gathering
+    void on_imposition_inputs();                 // category: handler: stock/press changed -> re-impose
     void on_dump_registry();                     // category: handler: print the live widget tree
     void on_about();                             // category: handler: open the About window (dialog-lifetime exemplar)
     void on_shortcuts();   // handler: open the keyboard reference (renders from core::shortcut_registry)
@@ -91,6 +97,10 @@ private:
     void sync_page_ui();                          // category: helper: page label, nav sensitivity, strip highlight
     void refresh_targets();                       // category: helper: re-run the advisor and repaint it
     core::BindingMethod plan_binding() const;     // category: helper: decode the binding dropdown
+    void rebuild_imposition();                    // category: helper: run core::impose and hand it to the view
+    void sync_imposed_ui();                       // category: helper: sheet label, nav sensitivity, the report line
+    const core::Paper* imposition_paper() const;  // category: helper: decode the stock dropdown
+    const core::Press* imposition_press() const;  // category: helper: decode the press dropdown
 
     // Titlebar: brand logo (start) + hamburger (end).
     widgets::Button     m_logo_button;   // frameless brand mark; opens About
@@ -135,6 +145,28 @@ private:
     bool m_extent_follows_pdf = true;      // false once Scott types his own number
     bool m_syncing = false;                // guards programmatic widget writes from
                                            // reading as user intent
+
+    // ── s005: the imposed sheets (req 3, the other half of s004) ────────────
+    // The Shell owns the imposed book for the same reason it owns the page
+    // number: more than one surface reads it, and facts with two owners drift.
+    // The view is handed a POINTER to this, so re-imposing repaints rather than
+    // reallocating a model the view is holding.
+    core::ImposedBook m_book;
+    int          m_side = 0;               // index into m_book.sheets -- a printed SIDE
+
+    // The sweep's verdict, held so the report line can say it. Three states:
+    // "never asked" is not "one size" and is not "several" (PdfDoc.hpp).
+    PdfDoc::SourceSizes m_source_sizes  = PdfDoc::SourceSizes::NoDocument;
+    int                 m_first_odd_page = 0;   // 0 unless Mixed
+    ImposedView* m_imposed_view = nullptr; // managed by the page it sits in
+
+    widgets::Box       m_imposed_page;     // vertical
+    widgets::DropDown  m_stock_drop;       // seeded stock; the EDITOR is s006
+    widgets::DropDown  m_press_drop;       // seeded profiles; ditto
+    widgets::Label     m_sheet_label;      // "Signature 3 of 13 -- sheet 2 of 4, front"
+    widgets::Label     m_report_label;     // the honest line: fit, gutter, creep, back turn
+    widgets::Button    m_sheet_prev, m_sheet_next;
+    widgets::Button    m_sig_prev,   m_sig_next;
 
     // The About window: a hide-on-close singleton, built lazily on first open.
     std::unique_ptr<AboutWindow>    m_about;

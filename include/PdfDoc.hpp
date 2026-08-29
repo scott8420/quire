@@ -70,6 +70,30 @@ public:
     // can compare a source page against a sheet without a conversion.
     bool page_size(int page, double& width_pt, double& height_pt) const;
 
+    // ── Do all the pages agree about their size? ─────────────────────────────
+    //
+    // THE HAZARD THIS EXISTS FOR. `core::impose` takes ONE source page size and
+    // lays the whole book out on it -- it has to, because it never opens a PDF.
+    // Hand it a document whose pages differ and it will impose them as though
+    // they did not, silently, and the first anyone would know is a folded
+    // gathering with a page sitting wrong on the sheet. The imposed view has to
+    // ask for a size anyway; asking for it honestly costs a loop.
+    //
+    // Three states, because "nothing open" is not "one size" and neither is
+    // "several" -- the same discipline as Grain::Unknown and DuplexBack::Unknown.
+    // A boolean here would file "no document" under "mixed" or under "uniform",
+    // and both are lies.
+    enum class SourceSizes { NoDocument, Uniform, Mixed };
+
+    // On Uniform: width/height carry the size every page shares.
+    // On Mixed:   width/height carry PAGE 1's size -- the size impose() would
+    //             have used -- and `first_odd_page` is the first page that
+    //             disagrees with it, so a caller can NAME the offender rather
+    //             than just reporting that one exists.
+    // On NoDocument: all three out-params are zeroed.
+    SourceSizes page_size_sweep(double& width_pt, double& height_pt,
+                                int& first_odd_page) const;
+
     // Render `page` into `cr` at `scale`, with the page's top-left at the
     // current origin. Paints white paper first: a PDF page has no background
     // of its own, so without this a light page on a dark desktop renders as
@@ -88,5 +112,7 @@ private:
     std::string      m_path;
     std::string      m_filename;
 };
+
+const char* source_sizes_name(PdfDoc::SourceSizes);
 
 }  // namespace quire

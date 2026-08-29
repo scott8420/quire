@@ -105,4 +105,49 @@ void Shell::on_about() {  // handler: open the About window (dialog-lifetime exe
     m_about->present();
 }
 
+void Shell::on_sheet_step(int delta) {  // handler: relative printed-SIDE move
+    if (m_book.empty()) return;
+    const int next = std::clamp(m_side + delta, 0, m_book.side_count() - 1);
+    if (next == m_side) return;
+    m_side = next;
+    sync_imposed_ui();
+}
+
+void Shell::on_signature_step(int delta) {  // handler: jump a whole gathering
+    // A gathering, not a fixed number of sides: signatures are not all the same
+    // size (that is the whole point of the plan being a LIST), so "next
+    // signature" is found by walking, not by arithmetic.
+    if (m_book.empty()) return;
+    const int here = m_book.sheets[static_cast<std::size_t>(m_side)].signature_index;
+    const int want = here + (delta >= 0 ? 1 : -1);
+    if (want < 0) { m_side = 0; sync_imposed_ui(); return; }
+
+    for (std::size_t i = 0; i < m_book.sheets.size(); ++i) {
+        if (m_book.sheets[i].signature_index == want) {
+            m_side = static_cast<int>(i);   // the FIRST side of it: sheet 1, front
+            sync_imposed_ui();
+            return;
+        }
+    }
+    // Past the last gathering (or before the first): land on the near end
+    // rather than refusing, so the button never feels dead at a boundary.
+    if (delta >= 0) {
+        for (std::size_t i = m_book.sheets.size(); i-- > 0;) {
+            if (m_book.sheets[i].signature_index == here) {
+                m_side = static_cast<int>(i);
+                break;
+            }
+        }
+    } else {
+        m_side = 0;
+    }
+    sync_imposed_ui();
+}
+
+void Shell::on_imposition_inputs() {  // handler: stock/press changed -> re-impose
+    // The page Scott is looking at survives the change; the sheet it is on may
+    // not, so the imposition is rebuilt and then re-located onto the page.
+    rebuild_imposition();
+}
+
 }  // namespace quire

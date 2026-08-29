@@ -27,6 +27,14 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     add_action("page-last",  [this]() {
         if (m_pdf.is_open()) on_page_jump(m_pdf.pages());
     });
+    // Imposed-sheet navigation. Four named actions for the same reason the page
+    // ones are four: an accelerator target has to be nameable without an
+    // argument, and core/Shortcuts wires from the name.
+    add_action("sheet-prev", [this]() { on_sheet_step(-1); });
+    add_action("sheet-next", [this]() { on_sheet_step(+1); });
+    add_action("sig-prev",   [this]() { on_signature_step(-1); });
+    add_action("sig-next",   [this]() { on_signature_step(+1); });
+
     add_action("about",         sigc::mem_fun(*this, &Shell::on_about));
     add_action("shortcuts",     sigc::mem_fun(*this, &Shell::on_shortcuts));
     add_action("quit",          [this]() { close(); });
@@ -67,7 +75,20 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     m_binding_drop.property_selected().signal_changed().connect([this]() {
         refresh_targets();
         sync_page_ui();
+        // The binding decides which signature sizes exist, so it decides the
+        // plan, so it decides the imposition. Three surfaces, one input.
+        rebuild_imposition();
     });
+
+    // ── The imposition's two inputs ─────────────────────────────────────────
+    // Stock changes the caliper, which changes creep, which moves every page on
+    // the sheet; press changes the back offset and the duplex turn. Either one
+    // re-imposes the whole book -- which is cheap (it is arithmetic over a few
+    // hundred sides) and is the only way the report line stays true.
+    m_stock_drop.property_selected().signal_changed().connect(
+        sigc::mem_fun(*this, &Shell::on_imposition_inputs));
+    m_press_drop.property_selected().signal_changed().connect(
+        sigc::mem_fun(*this, &Shell::on_imposition_inputs));
 }
 
 }  // namespace quire

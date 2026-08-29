@@ -3,6 +3,7 @@
 #include "ShortcutsDialog.hpp"  // ditto -- same singleton shape, same dtor requirement
 #include "PageView.hpp"
 #include "ThumbStrip.hpp"
+#include "ImposedView.hpp"
 #include "Log.hpp"
 
 // Shell.cpp -- GLUE. The ctor and the ordered build_ui() pass live here; every
@@ -27,7 +28,16 @@ Shell::Shell()
       m_plan_page("plan.page", Gtk::Orientation::VERTICAL),
       m_extent_spin("plan.extent_spin"),
       m_binding_drop("plan.binding_drop"),
-      m_targets_label("plan.targets_label") {
+      m_targets_label("plan.targets_label"),
+      m_imposed_page("imposed.page", Gtk::Orientation::VERTICAL),
+      m_stock_drop("imposed.stock_drop"),
+      m_press_drop("imposed.press_drop"),
+      m_sheet_label("imposed.sheet_label"),
+      m_report_label("imposed.report_label"),
+      m_sheet_prev("imposed.sheet_prev"),
+      m_sheet_next("imposed.sheet_next"),
+      m_sig_prev("imposed.sig_prev"),
+      m_sig_next("imposed.sig_next") {
     set_name("shell.window");
 }
 
@@ -40,6 +50,7 @@ void Shell::build_ui() {
     build_shell();        // zone
     build_preview_page(); // zone -- req 1, 2: the first surface with a visual channel
     build_plan_page();    // zone -- the target advisor
+    build_imposed_page(); // zone -- req 3: the sheet's view, the other half of s004
     build_pages();        // zone -- the inherited seed pages, after the real ones
     bind_actions();       // bindings
 
@@ -52,6 +63,7 @@ void Shell::build_ui() {
     rebuild_recents_page();
     sync_page_ui();       // the empty state is a state, and it gets painted too
     refresh_targets();
+    rebuild_imposition();
 
     if (auto lg = log::get(log::Area::Shell))
         lg->info("ready -- {} widget(s) registered", 0);  // dump-registry shows the real count

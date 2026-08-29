@@ -114,6 +114,12 @@ add_executable(quire
     src/PdfDoc.cpp
     src/PageView.cpp
     src/ThumbStrip.cpp
+    # s005 -- requirement 3, the SHEET's view (the strip is the BOOK's). It reads
+    # core::Placement matrices and composes ONE flip, because paper space counts
+    # y up and Cairo counts it down. No placement arithmetic lives here: that is
+    # the s004 gate, and the build graph cannot enforce this one, so the header
+    # says it and a selftest pins the identity it rests on.
+    src/ImposedView.cpp
     src/Registry.cpp
     src/Log.cpp
 )

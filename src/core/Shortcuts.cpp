@@ -118,6 +118,20 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"General", "win.about",         {"F1"}, "", "About Quire"},
         {"General", "win.quit",          {"<Ctrl>q"}, "", "Quit"},
 
+        // ── Imposed sheets ────────────────────────────────────────────────────
+        // Alt+Page, not the bare arrows and not bare brackets: the extent field
+        // is a text entry, and a bare accel fires regardless of focus and would
+        // eat the keystroke while Scott is typing a number into it. Same
+        // reasoning as the Preview rows below, one modifier further out.
+        {"Imposed sheets", "win.sheet-prev", {"<Alt>Page_Up"},   "",
+         "Previous sheet side"},
+        {"Imposed sheets", "win.sheet-next", {"<Alt>Page_Down"}, "",
+         "Next sheet side"},
+        {"Imposed sheets", "win.sig-prev",   {"<Ctrl><Alt>Page_Up"},   "",
+         "Previous signature"},
+        {"Imposed sheets", "win.sig-next",   {"<Ctrl><Alt>Page_Down"}, "",
+         "Next signature"},
+
         // ── Mouse ─────────────────────────────────────────────────────────────
         // Doc-only: a gesture is not a GAction, but the reader still needs it.
         {"Mouse", "", {}, "Click a recent", "Open that PDF"},

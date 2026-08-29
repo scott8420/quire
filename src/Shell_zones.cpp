@@ -8,6 +8,9 @@
 
 #include "PageView.hpp"
 #include "ThumbStrip.hpp"
+#include "ImposedView.hpp"
+#include "core/Paper.hpp"
+#include "core/Press.hpp"
 #include "core/Binding.hpp"
 
 // Shell_zones.cpp -- ZONES. Construction of the named regions: the window frame
@@ -147,6 +150,79 @@ void Shell::build_plan_page() {  // zone: the target advisor
     m_plan_page.append(m_targets_label);
 
     m_stack.add(m_plan_page, "plan", "Signature targets");
+}
+
+void Shell::build_imposed_page() {  // zone: the imposed sheets (req 3)
+    // Requirement 3, and the half of s004 that did not land. This is the
+    // SHEET's view. The thumbnail strip is the BOOK's view and stays that way
+    // permanently -- this is a different surface, not a toggle on that one,
+    // because the two number the same paper differently and a control that
+    // swapped between them would make the disagreement look like a bug.
+    auto* bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+    bar->set_margin(12);
+
+    // Stock and press are the imposition's two remembered inputs. These are
+    // SELECTORS over the seeded profiles, not the editor -- paper/press editing
+    // and the calibration print are s006. They are here because the alternative
+    // is a hidden constant, and the report line below has to be able to say
+    // which paper it is reporting about.
+    auto* stock_lbl = Gtk::make_managed<Gtk::Label>("Stock:");
+    std::vector<Glib::ustring> stock_names;
+    for (const auto& p : core::paper_stock()) stock_names.push_back(p.name);
+    m_stock_drop.set_model(Gtk::StringList::create(stock_names));
+    m_stock_drop.set_selected(0);
+
+    auto* press_lbl = Gtk::make_managed<Gtk::Label>("Press:");
+    std::vector<Glib::ustring> press_names;
+    for (const auto& p : core::press_profiles()) press_names.push_back(p.name);
+    m_press_drop.set_model(Gtk::StringList::create(press_names));
+    m_press_drop.set_selected(0);
+
+    // Navigation is by SIGNATURE and by SHEET SIDE. Not by page: a page is not
+    // a thing this surface shows one of, and offering page navigation here
+    // would invite the two numbering schemes to be confused for each other.
+    m_sig_prev.set_icon_name("go-first-symbolic");
+    m_sig_prev.set_tooltip_text("Previous signature");
+    m_sig_prev.set_action_name("win.sig-prev");
+    m_sheet_prev.set_icon_name("go-previous-symbolic");
+    m_sheet_prev.set_tooltip_text("Previous sheet side");
+    m_sheet_prev.set_action_name("win.sheet-prev");
+    m_sheet_next.set_icon_name("go-next-symbolic");
+    m_sheet_next.set_tooltip_text("Next sheet side");
+    m_sheet_next.set_action_name("win.sheet-next");
+    m_sig_next.set_icon_name("go-last-symbolic");
+    m_sig_next.set_tooltip_text("Next signature");
+    m_sig_next.set_action_name("win.sig-next");
+
+    m_sheet_label.set_xalign(0.0f);
+    m_sheet_label.set_hexpand(true);
+    m_sheet_label.set_ellipsize(Pango::EllipsizeMode::MIDDLE);
+
+    bar->append(*stock_lbl);
+    bar->append(m_stock_drop);
+    bar->append(*press_lbl);
+    bar->append(m_press_drop);
+    bar->append(m_sheet_label);
+    bar->append(m_sig_prev);
+    bar->append(m_sheet_prev);
+    bar->append(m_sheet_next);
+    bar->append(m_sig_next);
+
+    m_imposed_view = Gtk::make_managed<ImposedView>();
+
+    // The report line. It is at the bottom and it is always visible, because
+    // every fact on it is one the paper will make Scott care about: whether the
+    // page fits its half, how close a box comes to the fold, whether creep was
+    // applied, and -- the one that costs a whole gathering when it is wrong --
+    // that the press's back turn has never been measured.
+    m_report_label.set_wrap(true);
+    m_report_label.set_xalign(0.0f);
+    m_report_label.set_margin(12);
+
+    m_imposed_page.append(*bar);
+    m_imposed_page.append(*m_imposed_view);
+    m_imposed_page.append(m_report_label);
+    m_stack.add(m_imposed_page, "imposed", "Imposed sheets");
 }
 
 void Shell::build_pages() {  // zone: the pattern pages

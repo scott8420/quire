@@ -26,18 +26,37 @@ or notices that sheet 40 jammed. That gap is the app.
 
 ## Status
 
-**s004 (partial) — the placement engine.** `core/Imposition` computes where
+**s005 — the imposed sheet view (requirement 3).** The other half of s004, and
+the first surface that shows you the paper rather than the book. `ImposedView`
+draws one side of one sheet: the sheet outline, the fold down the middle, and
+both source pages rendered through `PdfDoc` at the placements `core/Imposition`
+computed. It reads `Placement::matrix()` and composes it with **one** flip —
+paper space counts y up from the sheet's lower-left because it is PDF space, and
+Cairo counts y down. No placement arithmetic lives on the view side; that is the
+s004 gate, the build graph cannot enforce this half of it, so a selftest pins the
+identity the view rests on instead (the sheet flip, the placement, and poppler's
+own page-origin flip compose to a pure translation — the two conventions cancel).
+Padding slots draw as empty numbered rectangles, because an invented page drawn
+as a gap reads as a bug. Navigation is by **signature and sheet side**, never by
+page. The report line is honest: the `SheetFit` verdict, the signed
+`min_gutter_pt` *with the cause named*, creep computed-vs-applied against the
+threshold, and the press's duplex back turn — which says **never measured** in
+those words. Alongside it, `PdfDoc::page_size_sweep`: the engine imposes the
+whole book on ONE source page size, so a PDF whose pages disagree would be
+imposed as though they did not, and now it says so and names the first page that
+differs. `quire_selftest`: **203 pass / 0 fail**.
+
+**s004 — the placement engine.** `core/Imposition` computes where
 every page lands on every sheet: the folding arithmetic, per-sheet creep toward
 the fold, the back-side registration offset, and the press's duplex turn. It
 lives in `quire_core`, so it has neither qpdf nor gtkmm on its link line — which
 is what makes the milestone's gate structural rather than a matter of review:
 **preview and export share the math** because there is one place the math exists.
 A placement is six numbers, PDF's `[a b c d e f]`, which is also `Cairo::Matrix`
-in the same order, so the on-screen view and the s006 exporter read the identical
+in the same order, so the on-screen view and the s007 exporter read the identical
 model with no translation layer to drift across. Nothing is ever scaled; a page
 too big for its half of the sheet is reported, not shrunk. `quire_selftest`:
-**195 pass / 0 fail**. **The imposed sheet view (requirement 3) is not built** —
-s004 is half done, and `../docs/HANDOFF.md` says what is left.
+**195 pass / 0 fail**. Shipped without its view; s005 finished it.
 
 **s003 — poppler preview and target advisor.** Open a PDF and look at it:
 a fit-to-window page view, page navigation, and a linear thumbnail strip

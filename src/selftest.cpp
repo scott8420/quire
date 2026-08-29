@@ -1475,6 +1475,219 @@ int main() {
               mixed_complete);
     }
 
+
+    std::cout << "\n== s005: what the imposed sheet VIEW rests on ==\n";
+    {
+        // These are not tests of the view -- the view has a display and this
+        // harness does not. They are tests of the ARITHMETIC IDENTITIES the view
+        // is allowed to rely on. The s004 gate says the view computes no
+        // placement of its own; the only way that promise survives is if the one
+        // thing it DOES compute is pinned somewhere the compiler runs.
+
+        const core::Paper* stock = core::find_paper("Letter 20lb bond, short grain");
+        core::SignaturePlan plan = core::build_plan(std::vector<int>(13, 16), 208);
+
+        core::ImposeOptions exact_opts;
+        exact_opts.source_width_pt  = core::inches(5.5);
+        exact_opts.source_height_pt = core::inches(8.5);
+        core::ImposedBook exact = core::impose(plan, *stock, core::Press{}, exact_opts);
+
+        // A page with room around it, so the identity below is exercised with
+        // non-zero offsets in BOTH axes rather than only across the sheet.
+        core::ImposeOptions slack_opts;
+        slack_opts.source_width_pt  = core::inches(5.0);
+        slack_opts.source_height_pt = core::inches(7.0);
+        core::ImposedBook slack = core::impose(plan, *stock, core::Press{}, slack_opts);
+
+        // ── 1. The ink and the outline come from ONE source ─────────────────
+        // The view strokes the trim edge by pushing (0,0) and (w,h) through
+        // Placement::matrix(), and it draws the ink by handing that same matrix
+        // to Cairo. If matrix() and the reported box could disagree, the outline
+        // would land somewhere the ink did not and the screen would be lying
+        // about the paper while looking entirely correct.
+        bool box_agrees = true;
+        for (const auto& b : {exact, slack}) {
+            for (const auto& sh : b.sheets) {
+                for (const core::Placement* p : {&sh.left, &sh.right}) {
+                    const core::Matrix2D m = p->matrix();
+                    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                    m.apply(0.0, 0.0, x0, y0);
+                    m.apply(p->width_pt, p->height_pt, x1, y1);
+                    const bool ok = std::abs(x0 - p->x_pt) < 1e-9 &&
+                                    std::abs(y0 - p->y_pt) < 1e-9 &&
+                                    std::abs((x1 - x0) - p->width_pt)  < 1e-9 &&
+                                    std::abs((y1 - y0) - p->height_pt) < 1e-9;
+                    if (!ok) box_agrees = false;
+                }
+            }
+        }
+        check("view: Placement::matrix() lands the source box exactly where the "
+              "Placement says it is -- ink and outline cannot disagree",
+              box_agrees);
+
+        // ── 2. The flip cancellation ────────────────────────────────────────
+        // Paper space counts y UP from the sheet's lower-left; Cairo counts it
+        // DOWN from the top; poppler renders a page from the page's OWN top-left,
+        // y down. So the ink travels through three transforms:
+        //
+        //     flip_page  then  placement  then  flip_sheet
+        //
+        // and the claim the view is built on is that the two flips ANNIHILATE
+        // and the composite is a pure translation. If that ever stops being
+        // true, the view's "one flip" rule has quietly become two flips and a
+        // correction, which is placement arithmetic on the view side -- the
+        // exact failure the milestone gate exists to catch. Cheaper to catch
+        // here than on a folded sheet.
+        bool cancels = true;
+        std::string first_bad;
+        for (const auto& b : {exact, slack}) {
+            const core::Matrix2D flip_sheet{1.0, 0.0, 0.0, -1.0, 0.0, b.sheet_height_pt};
+            for (const auto& sh : b.sheets) {
+                for (const core::Placement* p : {&sh.left, &sh.right}) {
+                    const core::Matrix2D flip_page{1.0, 0.0, 0.0, -1.0, 0.0, p->height_pt};
+                    const core::Matrix2D c =
+                        flip_page.then(p->matrix()).then(flip_sheet);
+                    const double want_e = p->x_pt;
+                    const double want_f = b.sheet_height_pt - p->height_pt - p->y_pt;
+                    const bool pure = c.a == 1.0 && c.b == 0.0 &&
+                                      c.c == 0.0 && c.d == 1.0;
+                    const bool lands = std::abs(c.e - want_e) < 1e-9 &&
+                                       std::abs(c.f - want_f) < 1e-9;
+                    if (!(pure && lands)) {
+                        if (first_bad.empty())
+                            first_bad = "page " + std::to_string(p->page);
+                        cancels = false;
+                    }
+                }
+            }
+        }
+        check("view: sheet flip + placement + poppler's page flip composes to a "
+              "PURE TRANSLATION -- the two conventions cancel",
+              cancels, first_bad.empty() ? "every side" : first_bad);
+
+        // ── 3. The pagination order IS the print order ──────────────────────
+        // The view steps by index into `sheets` and calls that "next sheet
+        // side". That is only honest if the vector is already in the order a
+        // duplex job feeds: signature-major, then sheet, then front before back.
+        // Asserted rather than assumed, because the day it stops being true the
+        // symptom is a binder folding a gathering in the wrong order.
+        bool ordered = true;
+        int bad_at = -1;
+        for (std::size_t i = 1; i < exact.sheets.size(); ++i) {
+            const auto& prev = exact.sheets[i - 1];
+            const auto& cur  = exact.sheets[i];
+            const bool step_ok =
+                (cur.signature_index >  prev.signature_index) ||
+                (cur.signature_index == prev.signature_index &&
+                 (cur.sheet_index >  prev.sheet_index ||
+                  (cur.sheet_index == prev.sheet_index &&
+                   prev.side == core::SheetSide::Front &&
+                   cur.side  == core::SheetSide::Back)));
+            if (!step_ok && bad_at < 0) bad_at = static_cast<int>(i);
+            if (!step_ok) ordered = false;
+        }
+        check("view: sides run signature-major, sheet-minor, front before back "
+              "-- stepping the index IS stepping the print run",
+              ordered,
+              bad_at < 0 ? "104 sides in order"
+                         : "breaks at side " + std::to_string(bad_at));
+
+        // ── 4. Where "next signature" lands ─────────────────────────────────
+        // The signature buttons walk to the first side carrying the next
+        // gathering. That side has to be its sheet 1, front -- landing a binder
+        // in the middle of a gathering he just asked to jump to is worse than
+        // not moving.
+        bool sig_entry_ok = true;
+        int checked_sigs = 0;
+        for (int si = 0; si < plan.signature_count(); ++si) {
+            const auto sides = exact.sides_of_signature(si);
+            if (sides.empty()) { sig_entry_ok = false; continue; }
+            ++checked_sigs;
+            const core::ImposedSheet* first = sides.front();
+            if (!(first->sheet_index == 0 && first->side == core::SheetSide::Front))
+                sig_entry_ok = false;
+        }
+        check("view: the first side of every gathering is its sheet 1, front",
+              sig_entry_ok, std::to_string(checked_sigs) + " gathering(s)");
+
+        // ── 5. A padding slot is a rectangle, not an absence ────────────────
+        // The view draws padding as an empty NUMBERED rectangle, so it has to be
+        // handed a real box and a real number. An invented page drawn as a gap
+        // reads as a bug; drawn as a numbered outline it reads as a decision.
+        core::SignaturePlan padded = core::build_plan({16, 16}, 30);
+        core::ImposedBook pb = core::impose(padded, *stock, core::Press{}, exact_opts);
+        bool padding_drawable = true;
+        int  padding_seen = 0;
+        for (const auto& sh : pb.sheets) {
+            for (const core::Placement* p : {&sh.left, &sh.right}) {
+                if (!p->padding) continue;
+                ++padding_seen;
+                const bool ok = p->page > padded.content_pages &&
+                                p->width_pt  == exact_opts.source_width_pt &&
+                                p->height_pt == exact_opts.source_height_pt;
+                if (!ok) padding_drawable = false;
+            }
+        }
+        check("view: every padding slot carries a full box and a real page "
+              "number -- there is something to draw and something to label",
+              padding_drawable && padding_seen == 2,
+              std::to_string(padding_seen) + " padding slot(s)");
+
+        // A padding page is navigable too: clicking through to an invented page
+        // must find its sheet, not fall off the end.
+        int pside = 0;
+        bool pleft = false;
+        const bool found31 = pb.locate(31, pside, pleft);
+        const bool is_pad = found31 &&
+                            (pleft ? pb.sheets[static_cast<std::size_t>(pside)].left.padding
+                                   : pb.sheets[static_cast<std::size_t>(pside)].right.padding);
+        check("view: locate() finds a PADDING page, so an invented slot can be "
+              "navigated to like any other",
+              found31 && is_pad);
+
+        // ── 6. The fold crossing is not always creep's fault ────────────────
+        // Found by running the app headless against the real fixture: with 20lb
+        // bond at 16pp, creep computes to 0.82pt and is BELOW the threshold, so
+        // nothing is compensated -- and a page box still crosses the fold by
+        // 4pt. That is the text press's back registration offset. The whole back
+        // side shifts to register against the front, and on a sheet with no
+        // slack one page goes that far over the fold while the other gains the
+        // same gutter. It is correct behaviour and it is NOT creep, which
+        // matters because the two want different answers from a binder.
+        core::Press text_press = *core::find_press("Text press");
+        core::ImposedBook off = core::impose(plan, *stock, text_press, exact_opts);
+        const bool no_creep    = !off.creep_applied;
+        const double min_gut   = off.min_gutter_pt;
+        double front_min = 1e9, back_min = 1e9;
+        for (const auto& sh : off.sheets) {
+            const double g = std::min(sh.left.gutter_pt, sh.right.gutter_pt);
+            if (sh.side == core::SheetSide::Front) front_min = std::min(front_min, g);
+            else                                   back_min  = std::min(back_min,  g);
+        }
+        const bool fronts_clean = std::abs(front_min) < 0.001;
+        const bool backs_cross  = std::abs(back_min + 4.0) < 0.001;
+        check("view: on Scott's exact-fill stock the 4pt back offset crosses the "
+              "fold with NO creep applied -- fronts sit flush, backs overhang",
+              no_creep && fronts_clean && backs_cross &&
+                  std::abs(min_gut + 4.0) < 0.001,
+              "min gutter " + std::to_string(min_gut) +
+                  "pt, fronts " + std::to_string(front_min) + "pt");
+
+        // ── 6. Every side names itself distinctly ───────────────────────────
+        // The label is the only thing telling Scott which physical sheet is on
+        // screen. Two sides sharing one label is a misfold waiting to happen.
+        std::vector<std::string> labels;
+        for (const auto& sh : exact.sheets) labels.push_back(sh.label(13));
+        std::vector<std::string> sorted_labels = labels;
+        std::sort(sorted_labels.begin(), sorted_labels.end());
+        const auto dup = std::adjacent_find(sorted_labels.begin(), sorted_labels.end());
+        const bool all_distinct = dup == sorted_labels.end();
+        check("view: all 104 side labels are distinct",
+              all_distinct && labels.size() == 104,
+              all_distinct ? std::to_string(labels.size()) + " labels"
+                           : "duplicate: " + *dup);
+    }
+
     std::cout << "-----------------------------------------------\n";
     std::cout << g_pass << " pass / " << g_fail << " fail\n";
     return g_fail == 0 ? 0 : 1;

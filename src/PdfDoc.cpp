@@ -97,6 +97,41 @@ bool PdfDoc::page_size(int page, double& width_pt, double& height_pt) const {
     return true;
 }
 
+const char* source_sizes_name(PdfDoc::SourceSizes s) {
+    switch (s) {
+        case PdfDoc::SourceSizes::NoDocument: return "no document";
+        case PdfDoc::SourceSizes::Uniform:    return "all pages the same size";
+        case PdfDoc::SourceSizes::Mixed:      break;
+    }
+    return "pages differ in size";
+}
+
+PdfDoc::SourceSizes PdfDoc::page_size_sweep(double& width_pt, double& height_pt,
+                                            int& first_odd_page) const {
+    width_pt = height_pt = 0.0;
+    first_odd_page = 0;
+    if (!m_doc || m_pages < 1) return SourceSizes::NoDocument;
+
+    // Half a point. Below that the imposition is unchanged -- a page 0.3pt
+    // narrower lands 0.15pt off centre, which is a hundredth of the hairline
+    // the trim knife leaves -- and PDFs written by different tools routinely
+    // disagree in the last decimal about the same nominal box. Above it, the
+    // difference is real and Scott should hear about it.
+    constexpr double kEpsPt = 0.5;
+
+    if (!page_size(1, width_pt, height_pt)) return SourceSizes::NoDocument;
+
+    for (int p = 2; p <= m_pages; ++p) {
+        double w = 0, h = 0;
+        if (!page_size(p, w, h)) continue;   // unreadable page is not a size claim
+        if (std::abs(w - width_pt) > kEpsPt || std::abs(h - height_pt) > kEpsPt) {
+            first_odd_page = p;
+            return SourceSizes::Mixed;
+        }
+    }
+    return SourceSizes::Uniform;
+}
+
 bool PdfDoc::render(int page, const Cairo::RefPtr<Cairo::Context>& cr,
                     double scale) const {
     if (!m_doc || !cr || page < 1 || page > m_pages) return false;
