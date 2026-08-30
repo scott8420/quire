@@ -47,6 +47,60 @@ const char* duplex_back_name(DuplexBack b) {
 bool   DuplexOffset::is_zero() const { return dx_pt == 0.0 && dy_pt == 0.0; }
 double DuplexOffset::magnitude_pt() const { return std::hypot(dx_pt, dy_pt); }
 
+const char* registration_name(Registration r) {
+    switch (r) {
+        case Registration::NeverChecked:   return "never checked";
+        case Registration::Centred:        return "centred";
+        case Registration::OffWorthReseat: return "off -- worth reseating the cartridge";
+        case Registration::OutOfRange:     break;
+    }
+    return "out of range -- the cartridge is the problem, not the offset";
+}
+
+Registration classify_registration(bool checked, double magnitude_pt) {
+    // Unchecked dominates. A magnitude that was never read off a sheet is not
+    // a small one, and the band must not be applied to a number nobody looked
+    // at -- that would report the SEEDED 4pt as "centred" and retire the very
+    // question the calibration sheet exists to ask.
+    if (!checked) return Registration::NeverChecked;
+    const double m = std::abs(magnitude_pt);
+    // Boundaries are inclusive-below: exactly one tick reads as centred,
+    // because the tick is what the eye resolves and a value sitting on it is
+    // indistinguishable from one just inside it.
+    if (m <= kCentredBandPt)  return Registration::Centred;
+    if (m <= kDriftCeilingPt) return Registration::OffWorthReseat;
+    return Registration::OutOfRange;
+}
+
+const char* calibration_state_name(CalibrationState s) {
+    switch (s) {
+        case CalibrationState::NeverMeasured: return "never measured";
+        case CalibrationState::Current:       return "current";
+        case CalibrationState::Stale:         break;
+    }
+    return "stale -- the cartridge changed since";
+}
+
+Registration CalibrationRecord::verdict() const {
+    return classify_registration(measured(), back_offset.magnitude_pt());
+}
+
+CalibrationState Press::calibration_state() const {
+    if (!calibrated()) return CalibrationState::NeverMeasured;
+    // Either side unrecorded means the match cannot be established. Stale, not
+    // Current: see the field comment. An unknown cartridge is not a matching
+    // one.
+    if (cartridge.empty() || calibrated_cartridge.empty())
+        return CalibrationState::Stale;
+    return cartridge == calibrated_cartridge ? CalibrationState::Current
+                                             : CalibrationState::Stale;
+}
+
+Registration Press::registration() const {
+    return classify_registration(calibration_state() == CalibrationState::Current,
+                                 back_offset.magnitude_pt());
+}
+
 bool Press::accepts(const Paper& p) const {
     const double w = p.width_pt, h = p.height_pt;
     const double W = max_width_pt + kFitEpsPt, H = max_height_pt + kFitEpsPt;

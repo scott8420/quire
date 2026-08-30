@@ -89,6 +89,13 @@ void Shell::bind_actions() {  // bindings: actions + recents group
         sigc::mem_fun(*this, &Shell::on_imposition_inputs));
     m_press_drop.property_selected().signal_changed().connect(
         sigc::mem_fun(*this, &Shell::on_imposition_inputs));
+
+    // s006: the scope. Governs BOTH surfaces from one control -- the strip
+    // narrows to the gathering's pages, the imposed view narrows to its sides.
+    // One selection, two views, no way for them to drift, which is the same
+    // reason the Shell owns the page number rather than either view.
+    m_sig_drop.property_selected().signal_changed().connect(
+        sigc::mem_fun(*this, &Shell::on_signature_scope));
 }
 
 }  // namespace quire

@@ -78,6 +78,67 @@ struct DuplexOffset {
     double magnitude_pt() const;
 };
 
+// ── s006: what the calibration sheet can actually establish ──────────────────
+//
+// Two numbers, both from Scott's bench, and they bound the instrument:
+//
+// kCentredBandPt -- one sixteenth of an inch. The finest division a person
+// reads off a printed rule at arm's length, and the resolution the process
+// works at. Backing a sheet up is a shrug even for pressmen; an offset inside
+// this band is CENTRED and the app says so and stops talking, exactly as creep
+// under kCreepThresholdPt is not applied. Note that the text press's SEEDED
+// 4pt offset is smaller than one tick -- the correction the pdfjam workflow
+// carried was never measurable at the resolution the job is done at.
+//
+// kDriftCeilingPt -- Scott's ceiling on what this press does. The engine warms
+// through a run and the registration walks with it, but never this far. So a
+// reading beyond it is NOT a large offset to compensate: it is evidence the
+// compensation model does not apply, and the cause is mechanical -- a toner
+// cartridge that is not seated. Third-party cartridges are the loose element
+// and get replaced often. Quietly correcting for that in software would paper
+// over a fault whose actual fix is to open the cover and reseat, so the verdict
+// says which one it is rather than handing back a number either way.
+inline constexpr double kCentredBandPt  = 4.5;   // 1/16 inch
+inline constexpr double kDriftCeilingPt = 9.0;   // 1/8 inch
+
+// FOUR states, not three, and the fourth is the one worth having: out of range
+// is a different fact from merely off, because it names a different fix.
+enum class Registration {
+    NeverChecked,     // no sheet has been printed and looked at
+    Centred,          // inside the band -- nothing to do, and nothing to say
+    OffWorthReseat,   // real, correctable, worth a second sheet after reseating
+    OutOfRange,       // past what the press does: the cartridge is the problem
+};
+const char* registration_name(Registration);
+Registration classify_registration(bool checked, double magnitude_pt);
+
+// Whether a stored calibration still applies. The scope of a calibration is
+// NOT a date and NOT the press -- it is the CARTRIDGE. Scott measures, jogs,
+// tests, and that setting holds until the cartridge is replaced, at which point
+// a third-party unit lands somewhere else and the number is stale. Expiry is
+// therefore an EVENT that can be named, not an interval that would have to be
+// guessed at.
+enum class CalibrationState {
+    NeverMeasured,   // no sheet has ever been read
+    Current,         // measured against the cartridge that is in the press now
+    Stale,           // measured, then the cartridge changed -- do not trust it
+};
+const char* calibration_state_name(CalibrationState);
+
+// One reading, kept whole. Superseded records are not deleted: if the next
+// third-party cartridge lands close to the last one, that is worth seeing, and
+// it is the only evidence that would ever show it.
+struct CalibrationRecord {
+    DuplexOffset back_offset;
+    DuplexBack   back_turn   = DuplexBack::Unknown;
+    std::string  measured_on;   // ISO-8601 date; empty => not a real record
+    std::string  cartridge;     // identity of the cartridge it was read against
+    std::string  notes;
+
+    bool         measured() const { return !measured_on.empty(); }
+    Registration verdict()  const;
+};
+
 struct Press {
     std::string     name;
     double          max_width_pt  = 0.0;   // largest sheet the path takes
@@ -90,8 +151,28 @@ struct Press {
     std::string     calibrated_on;         // ISO-8601 date; empty => never
     std::string     notes;
 
+    // ── s006 ────────────────────────────────────────────────────────────────
+    // What is in the machine RIGHT NOW, and what the reading above was taken
+    // against. Empty `cartridge` is a real third state again: an unrecorded
+    // cartridge is not a matching one, and a calibration whose cartridge cannot
+    // be compared to the installed one has to report Stale rather than Current
+    // -- claiming currency on an unverifiable match is the failure this whole
+    // field exists to prevent.
+    std::string                    cartridge;             // installed now
+    std::string                    calibrated_cartridge;  // read against this
+    std::vector<CalibrationRecord> history;               // superseded readings
+
     // Never measured. Distinct from a measured zero -- see the header note.
     bool calibrated() const { return !calibrated_on.empty(); }
+
+    // Whether the stored offset still applies to the cartridge in the machine.
+    CalibrationState calibration_state() const;
+
+    // The verdict the report line says. Reads the LIVE offset, and is
+    // NeverChecked whenever the calibration is not Current -- a stale number
+    // must not report Centred, because that is precisely the lie that a
+    // cartridge swap introduces.
+    Registration registration() const;
 
     // Fits the path in EITHER orientation: a press that takes 12x18 takes 18x12,
     // and refusing the second would reject the cover press's own stock.

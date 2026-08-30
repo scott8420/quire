@@ -198,6 +198,26 @@ void Shell::build_imposed_page() {  // zone: the imposed sheets (req 3)
     m_sheet_label.set_hexpand(true);
     m_sheet_label.set_ellipsize(Pango::EllipsizeMode::MIDDLE);
 
+    // s006: THE SCOPE, above the movement. The dropdown says which gathering is
+    // under review; the buttons below move within it. Reading order matches the
+    // control relationship, and the prev/next pair going insensitive at the
+    // gathering's ends is how Scott can see the scope is real rather than
+    // decorative.
+    m_sig_scope_label.set_text("Reviewing:");
+    m_sig_drop.set_model(Gtk::StringList::create(
+        std::vector<Glib::ustring>{"All pages"}));
+    m_sig_drop.set_selected(0);
+    m_sig_drop.set_sensitive(false);          // nothing planned yet
+    m_sig_drop.set_hexpand(false);
+
+    auto* scope_row = Gtk::make_managed<widgets::Box>(
+        "imposed.scope_row", Gtk::Orientation::HORIZONTAL, 8);
+    scope_row->set_margin_start(8);
+    scope_row->set_margin_end(8);
+    scope_row->set_margin_top(6);
+    scope_row->append(m_sig_scope_label);
+    scope_row->append(m_sig_drop);
+
     bar->append(*stock_lbl);
     bar->append(m_stock_drop);
     bar->append(*press_lbl);
@@ -207,6 +227,8 @@ void Shell::build_imposed_page() {  // zone: the imposed sheets (req 3)
     bar->append(m_sheet_prev);
     bar->append(m_sheet_next);
     bar->append(m_sig_next);
+
+    m_imposed_page.append(*scope_row);
 
     m_imposed_view = Gtk::make_managed<ImposedView>();
 

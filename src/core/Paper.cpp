@@ -58,34 +58,82 @@ const std::vector<Paper>& paper_stock() {
     // Function-local static: constructed on first use, so there is no static
     // initialisation order question with any other translation unit
     // (CANON: lazy and class-local).
+    //
+    // s006 REWRITE. This table was wrong in a way that mattered, and the fault
+    // is worth recording because the shape of it recurs.
+    //
+    // BOND AND TEXT ARE TWO SCALES FOR ONE SHEET. 20lb bond IS 50lb text; 24lb
+    // bond IS 60lb text; 28lb bond IS 70lb text. The table listed both halves
+    // of two of those pairs AS SEPARATE STOCKS, with calipers that disagreed by
+    // 25% -- `Letter 24lb bond` at 0.0048" beside `Letter 60lb text` at 0.0060"
+    // for the same ream. Creep reads caliper, so which name you happened to
+    // look up decided the imposition. Scott buys the sheet the pairs describe;
+    // his wrapper says `24/60-lb.`, and the slash IS the identity.
+    //
+    // So an entry now carries BOTH scales in `weight`, and there is one entry
+    // per physical sheet. A stock that cannot be found under either name is a
+    // better failure than one found twice with two answers.
+    //
+    // NAMED THE WAY THE WRAPPER IS NAMED, not the way the catalogue is. The
+    // vendor's page lists this ream as `11 x 8.5` (trade convention: grain runs
+    // along the last dimension); the label on the ream in Scott's shop says
+    // `8.5x11 ... Bookbinding Short Grain`. He reads the label, so the table
+    // reads like the label. Note that neither ordering is self-describing --
+    // only the words "short grain" disambiguate -- which is the argument for
+    // Grain being an explicit field rather than inferred from which number
+    // comes first.
+    //
+    // CALIPERS ARE UNMEASURED AND SAY SO. Every number in the old table was a
+    // trade nominal. `caliper_pt = 0` is the honest state and it is load-
+    // bearing: Paper::has_caliper() reads > 0.0, and creep checks rather than
+    // assumes, so an unmeasured stock images without creep compensation rather
+    // than compensating against a guess. The measurement is a ream stack
+    // height (see caliper_from_ream below), not a single sheet.
     static const std::vector<Paper> kStock = {
-        // Scott's default. Short grain, folded to 5.5x8.5 -- grain parallel to
-        // the spine by construction, which is the whole reason for buying it.
-        {"Letter 20lb bond, short grain",  inches(8.5), inches(11.0),
-         Grain::Short, inches(0.0038), "20lb bond"},
-        {"Letter 24lb bond, short grain",  inches(8.5), inches(11.0),
-         Grain::Short, inches(0.0048), "24lb bond"},
-        {"Letter 28lb bond, short grain",  inches(8.5), inches(11.0),
-         Grain::Short, inches(0.0055), "28lb bond"},
-        {"Letter 60lb text, short grain",  inches(8.5), inches(11.0),
-         Grain::Short, inches(0.0060), "60lb text"},
-        {"Letter 70lb text, short grain",  inches(8.5), inches(11.0),
-         Grain::Short, inches(0.0070), "70lb text"},
+        // Scott's stock. Short grain, 8.5x11, folded to 5.5x8.5 and trimmed to
+        // 5.375x8.25 -- grain parallel to the spine by construction, which is
+        // the whole reason for buying it rather than a ream from an office
+        // supplier. Church Paper item S11-20-01C.
+        {"Church Paper Ivory 24/60, short grain", inches(8.5), inches(11.0),
+         Grain::Short, 0.0, "24/60 lb bond/text"},
+        // The same line in the lighter weight, which is the variant the
+        // vendor's spec sheet describes (75 gsm, 4 pt caliper -- and note that
+        // a caliper "point" in the paper trade is a MIL, one thousandth of an
+        // inch, which is 0.288 PDF points and not 4. The two units share a name
+        // and differ by a factor of 13.9; see kPtPerMil in the header.)
+        {"Church Paper Ivory 20/50, short grain", inches(8.5), inches(11.0),
+         Grain::Short, inches(0.004), "20/50 lb bond/text"},
+        {"Letter 28/70, short grain",             inches(8.5), inches(11.0),
+         Grain::Short, 0.0, "28/70 lb bond/text"},
         // The trap worth having in the table: same sheet, wrong grain. It is
         // what a ream from an office supplier actually is, and check_grain has
         // to have something to fail on.
-        {"Letter 20lb bond, long grain",   inches(8.5), inches(11.0),
-         Grain::Long,  inches(0.0038), "20lb bond"},
+        {"Letter 20/50, long grain",              inches(8.5), inches(11.0),
+         Grain::Long,  0.0, "20/50 lb bond/text"},
         // A4 costs nothing to support -- the spec is just numbers -- but
-        // nothing is designed around it (ARCHITECTURE).
-        {"A4 80gsm, grain unmarked",       mm(210.0),   mm(297.0),
-         Grain::Unknown, mm(0.104), "80 gsm"},
+        // nothing is designed around it (ARCHITECTURE). Grain unmarked, which
+        // is what an unlabelled ream honestly is.
+        {"A4 80gsm, grain unmarked",              mm(210.0),   mm(297.0),
+         Grain::Unknown, 0.0, "80 gsm"},
         // Cover press stock. Listed, not yet used: cover layout is out of v1,
         // and the model must not foreclose it.
-        {"12x18 65lb cover, short grain",  inches(12.0), inches(18.0),
-         Grain::Short, inches(0.0095), "65lb cover"},
+        {"12x18 65lb cover, short grain",         inches(12.0), inches(18.0),
+         Grain::Short, 0.0, "65lb cover"},
     };
     return kStock;
+}
+
+double caliper_from_ream(double stack_pt, int sheets) {
+    // A ream height divided by its count, not a single sheet measured with a
+    // micrometer. Two reasons, both Scott's: the division averages out the
+    // error in any one reading, and a compressed stack is mechanically closer
+    // to what paper is at a spine fold than a single relaxed sheet is.
+    //
+    // Nonsense in, unmeasured out -- 0 is the state that already means "not
+    // known", so a bad measurement lands there rather than propagating a
+    // negative caliper into creep.
+    if (sheets <= 0 || stack_pt <= 0.0) return 0.0;
+    return stack_pt / static_cast<double>(sheets);
 }
 
 const Paper* find_paper(const std::string& name) {

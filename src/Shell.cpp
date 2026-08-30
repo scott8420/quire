@@ -30,6 +30,8 @@ Shell::Shell()
       m_binding_drop("plan.binding_drop"),
       m_targets_label("plan.targets_label"),
       m_imposed_page("imposed.page", Gtk::Orientation::VERTICAL),
+      m_sig_drop("imposed.sig_drop"),
+      m_sig_scope_label("imposed.sig_scope_label"),
       m_stock_drop("imposed.stock_drop"),
       m_press_drop("imposed.press_drop"),
       m_sheet_label("imposed.sheet_label"),

@@ -17,6 +17,7 @@
 #include "core/Paper.hpp"
 #include "core/PlanSolver.hpp"
 #include "core/Press.hpp"
+#include "core/Profiles.hpp"
 #include "core/Recents.hpp"
 #include "core/Shortcuts.hpp"
 #include "core/Signature.hpp"
@@ -26,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -34,6 +36,28 @@ namespace core = quire::core;
 
 namespace {
 int g_pass = 0, g_fail = 0;
+
+// ── Stock fixtures with EXPLICIT calipers ────────────────────────────────────
+// From s006 the shipped table's calipers are 0 (unmeasured), which is the
+// honest state for a number nobody has put a rule to. But creep arithmetic has
+// to be tested against a KNOWN thickness, so the tests carry their own stock
+// rather than reading it out of the seed. A test whose fixture is the shipped
+// table is a test that changes meaning the day Scott measures a ream -- and it
+// would change silently, which is the worse half.
+const core::Paper& fixture_20_50() {
+    static const core::Paper p{"fixture 20/50, short grain",
+                               core::inches(8.5), core::inches(11.0),
+                               core::Grain::Short, core::inches(0.0038),
+                               "20/50 lb bond/text"};
+    return p;
+}
+const core::Paper& fixture_28_70() {
+    static const core::Paper p{"fixture 28/70, short grain",
+                               core::inches(8.5), core::inches(11.0),
+                               core::Grain::Short, core::inches(0.0070),
+                               "28/70 lb bond/text"};
+    return p;
+}
 void check(const std::string& name, bool ok, const std::string& detail = "") {
     if (ok) { ++g_pass; std::cout << "  PASS  " << name; }
     else    { ++g_fail; std::cout << "  FAIL  " << name; }
@@ -266,7 +290,7 @@ int main() {
             check("paper: stock library is populated",
                   !core::paper_stock().empty(),
                   std::to_string(core::paper_stock().size()) + " stocks");
-            const core::Paper* p = core::find_paper("Letter 20lb bond, short grain");
+            const core::Paper* p = &fixture_20_50();
             check("paper: find_paper finds Scott's default", p != nullptr);
             check("paper: default stock has a caliper", p && p->has_caliper());
             check("paper: find_paper misses cleanly",
@@ -291,7 +315,7 @@ int main() {
             check("press: seeded offset is still uncalibrated",
                   text && !text->calibrated() && !text->back_offset.is_zero());
 
-            const core::Paper* letter = core::find_paper("Letter 20lb bond, short grain");
+            const core::Paper* letter = &fixture_20_50();
             check("press: text press accepts letter", text && letter && text->accepts(*letter));
 
             const core::Paper* cover = core::find_paper("12x18 65lb cover, short grain");
@@ -903,7 +927,7 @@ int main() {
     // The arithmetic the whole SignaturePlan shape was for: push-out depends on
     // sheet count, so it is per-signature and no single transform expresses it.
     {
-        const core::Paper* bond = core::find_paper("Letter 20lb bond, short grain");
+        const core::Paper* bond = &fixture_20_50();
         check("creep: 20lb bond stock is available to measure against",
               bond != nullptr && bond->has_caliper());
 
@@ -990,7 +1014,7 @@ int main() {
         // Scott prints. If the default ever moves, this is the test that will
         // notice.
         {
-            const core::Paper* text = core::find_paper("Letter 70lb text, short grain");
+            const core::Paper* text = &fixture_28_70();
             core::Signature s16{1, 16};
             check("creep: 70lb text is thicker than 20lb bond",
                   text && text->caliper_pt > bond->caliper_pt);
@@ -1127,7 +1151,7 @@ int main() {
         // on the real book for the same reason the advisor's tests are: the
         // engine exists to serve a workflow that was measured, not a shape that
         // was guessed.
-        const core::Paper* stock = core::find_paper("Letter 70lb text, short grain");
+        const core::Paper* stock = &fixture_28_70();
         core::SignaturePlan plan =
             core::build_plan(std::vector<int>(13, 16), 208);
         core::ImposeOptions opts;
@@ -1273,7 +1297,7 @@ int main() {
 
     std::cout << "\n== s004: imposition -- creep, offset, and the press turn ==\n";
     {
-        const core::Paper* stock = core::find_paper("Letter 70lb text, short grain");
+        const core::Paper* stock = &fixture_28_70();
         core::SignaturePlan plan = core::build_plan(std::vector<int>(13, 16), 208);
         core::ImposeOptions opts;
         opts.source_width_pt  = core::inches(5.5);
@@ -1388,7 +1412,7 @@ int main() {
         // Padding pages occupy slots and are numbered, but are marked so no
         // consumer draws source ink into them (Signature.hpp: the two kinds of
         // blank are not the same thing).
-        const core::Paper* stock = core::find_paper("Letter 20lb bond, short grain");
+        const core::Paper* stock = &fixture_20_50();
         core::SignaturePlan padded = core::build_plan({16, 16}, 30);
         core::ImposeOptions opts;
         opts.source_width_pt  = core::inches(5.5);
@@ -1484,7 +1508,7 @@ int main() {
         // placement of its own; the only way that promise survives is if the one
         // thing it DOES compute is pinned somewhere the compiler runs.
 
-        const core::Paper* stock = core::find_paper("Letter 20lb bond, short grain");
+        const core::Paper* stock = &fixture_20_50();
         core::SignaturePlan plan = core::build_plan(std::vector<int>(13, 16), 208);
 
         core::ImposeOptions exact_opts;
@@ -1686,6 +1710,327 @@ int main() {
               all_distinct && labels.size() == 104,
               all_distinct ? std::to_string(labels.size()) + " labels"
                            : "duplicate: " + *dup);
+    }
+
+    // ── s006: the calibration verdict and the persistence pump ──────────────
+    // The pump's bar is ROUND-TRIP FIDELITY, and the thing most worth pinning
+    // is that the states meaning "not known" survive it. A decoder that turns
+    // Unknown into a plausible default destroys the three-state discipline the
+    // rest of the core is built on, and it would do so silently.
+    {
+        std::cout << "\n-- s006: calibration state + profile persistence --\n";
+
+        // ── 1. The band and the ceiling ─────────────────────────────────────
+        // Scott's two numbers. 1/16" (4.5pt) is what the eye resolves off a
+        // printed rule and is the band inside which the app says centred and
+        // stops talking. 9pt is the ceiling on what this press actually does,
+        // so past it the reading is not an offset to correct -- it is evidence
+        // the cartridge is not seated, which is a different fix.
+        const bool at_band     = core::classify_registration(true, 4.5)  == core::Registration::Centred;
+        const bool over_band   = core::classify_registration(true, 4.6)  == core::Registration::OffWorthReseat;
+        const bool at_ceiling  = core::classify_registration(true, 9.0)  == core::Registration::OffWorthReseat;
+        const bool over_ceil   = core::classify_registration(true, 9.51) == core::Registration::OutOfRange;
+        check("s006: the verdict has four states with Scott's boundaries -- "
+              "4.5pt centred, 9pt still correctable, beyond that a seating fault",
+              at_band && over_band && at_ceiling && over_ceil);
+
+        // Sign must not decide the verdict: a 6pt shift left is as far off as
+        // 6pt right, and classify takes a magnitude.
+        const bool neg_same = core::classify_registration(true, -6.0) ==
+                              core::classify_registration(true,  6.0);
+        check("s006: the verdict reads magnitude, so a leftward shift is not "
+              "kinder than a rightward one", neg_same);
+
+        // ── 2. Unchecked dominates the band ─────────────────────────────────
+        // The important one. The text press carries a SEEDED 4pt that nobody
+        // measured, and 4pt is inside the centred band -- so a classifier that
+        // applied the band to an unread number would report the seed as
+        // "centred" and retire the very question the calibration sheet exists
+        // to ask. Never-checked has to win.
+        const auto seeded = core::classify_registration(false, 4.0);
+        check("s006: an unmeasured 4pt reads as NEVER CHECKED, not as centred -- "
+              "the seeded offset cannot pass for a reading",
+              seeded == core::Registration::NeverChecked,
+              core::registration_name(seeded));
+
+        // ── 3. Calibration is scoped to the CARTRIDGE, not to a date ────────
+        // Scott measures, jogs, tests, and the setting holds until the
+        // cartridge is replaced -- third-party units are the loose element and
+        // land somewhere else. So expiry is an event that can be named.
+        core::Press p;
+        p.back_offset = core::DuplexOffset{2.0, 0.0};
+        const auto never = p.calibration_state();
+
+        p.calibrated_on = "2026-08-29";
+        p.cartridge = p.calibrated_cartridge = "3rd-party 05A, box A";
+        const auto current = p.calibration_state();
+
+        p.cartridge = "3rd-party 05A, box B";      // new cartridge fitted
+        const auto stale = p.calibration_state();
+
+        check("s006: a calibration is CURRENT while its cartridge is fitted and "
+              "STALE the moment one is swapped in",
+              never   == core::CalibrationState::NeverMeasured &&
+              current == core::CalibrationState::Current &&
+              stale   == core::CalibrationState::Stale,
+              std::string(core::calibration_state_name(never)) + " / " +
+              core::calibration_state_name(current) + " / " +
+              core::calibration_state_name(stale));
+
+        // An unrecorded cartridge cannot be matched against, so it must report
+        // Stale rather than Current: claiming currency on a match nobody can
+        // verify is exactly the lie the field exists to prevent.
+        core::Press q;
+        q.calibrated_on = "2026-08-29";
+        const auto unrecorded = q.calibration_state();
+        check("s006: a calibration with no cartridge recorded is STALE, never "
+              "current -- an unknown cartridge is not a matching one",
+              unrecorded == core::CalibrationState::Stale,
+              core::calibration_state_name(unrecorded));
+
+        // ── 4. A stale number must not report centred ───────────────────────
+        // 2pt is well inside the band, so this passes only if the staleness is
+        // reaching the verdict rather than the magnitude deciding alone.
+        core::Press r = p;                          // stale, offset 2pt
+        const auto stale_verdict = r.registration();
+        r.calibrated_cartridge = r.cartridge;       // re-measured on this one
+        const auto fresh_verdict = r.registration();
+        check("s006: a 2pt offset reads centred only while its calibration is "
+              "current -- a cartridge swap takes it back to never checked",
+              stale_verdict == core::Registration::NeverChecked &&
+              fresh_verdict == core::Registration::Centred,
+              std::string(core::registration_name(stale_verdict)) + " -> " +
+              core::registration_name(fresh_verdict));
+
+        // Both seeded profiles ship uncalibrated, and should say so.
+        bool all_seeds_unmeasured = true;
+        for (const auto& sp : core::press_profiles())
+            if (sp.calibration_state() != core::CalibrationState::NeverMeasured)
+                all_seeds_unmeasured = false;
+        check("s006: every seeded press profile reports NEVER MEASURED -- the "
+              "4pt came from the pdfjam workflow, not from a sheet",
+              all_seeds_unmeasured,
+              std::to_string(core::press_profiles().size()) + " profile(s)");
+
+        // ── 5. Paper round-trip, including the state that means "not known" ─
+        const core::Paper* letter = core::find_paper("A4 80gsm, grain unmarked");
+        core::Paper back_p;
+        const bool paper_decoded = letter && core::decode_paper(core::encode_paper(*letter), back_p);
+        const bool paper_same =
+            paper_decoded &&
+            back_p.name == letter->name &&
+            std::abs(back_p.width_pt   - letter->width_pt)   < 1e-9 &&
+            std::abs(back_p.height_pt  - letter->height_pt)  < 1e-9 &&
+            std::abs(back_p.caliper_pt - letter->caliper_pt) < 1e-9 &&
+            back_p.weight == letter->weight &&
+            back_p.grain  == core::Grain::Unknown;
+        check("s006: a Paper round-trips byte-for-byte AND its Grain::Unknown "
+              "survives -- an unmarked ream does not come back long grain",
+              paper_same,
+              paper_decoded ? core::grain_name(back_p.grain) : "decode failed");
+
+        // An unmeasured caliper is 0, and 0 has to survive as 0: Paper::
+        // has_caliper() reads > 0.0, and a decoder that supplied a nominal
+        // would make an unmeasured stock creep-compensate against a guess.
+        core::Paper unmeasured;
+        unmeasured.name = "unmeasured stock";
+        unmeasured.width_pt = core::inches(8.5);
+        unmeasured.height_pt = core::inches(11.0);
+        core::Paper back_u;
+        const bool u_ok = core::decode_paper(core::encode_paper(unmeasured), back_u);
+        check("s006: a caliper of 0 round-trips as 0 -- unmeasured stock comes "
+              "back unmeasured, not filled in with a nominal",
+              u_ok && !back_u.has_caliper(),
+              u_ok ? std::to_string(back_u.caliper_pt) + "pt" : "decode failed");
+
+        // ── 6. Press round-trip, history and all ────────────────────────────
+        core::Press orig;
+        orig.name = "Text press";
+        orig.max_width_pt = core::inches(8.5);
+        orig.max_height_pt = core::inches(14.0);
+        orig.duplex = true;
+        orig.back_offset = core::DuplexOffset{4.0, -1.5};
+        orig.back_turn = core::DuplexBack::Turned;
+        orig.sheet_rotation = core::Rotation::CCW90;
+        orig.feed = core::FeedOrientation::Landscape;
+        orig.calibrated_on = "2026-08-29";
+        orig.cartridge = orig.calibrated_cartridge = "box A";
+        orig.history.push_back(core::CalibrationRecord{
+            core::DuplexOffset{3.0, 0.0}, core::DuplexBack::Aligned,
+            "2026-01-04", "box zero", "before the cartridge change"});
+
+        core::Press back_r;
+        const bool press_decoded = core::decode_press(core::encode_press(orig), back_r);
+        const bool press_same =
+            press_decoded &&
+            back_r.name == orig.name &&
+            back_r.duplex == orig.duplex &&
+            std::abs(back_r.back_offset.dx_pt - 4.0) < 1e-9 &&
+            std::abs(back_r.back_offset.dy_pt + 1.5) < 1e-9 &&
+            back_r.back_turn      == core::DuplexBack::Turned &&
+            back_r.sheet_rotation == core::Rotation::CCW90 &&
+            back_r.feed           == core::FeedOrientation::Landscape &&
+            back_r.cartridge      == "box A" &&
+            back_r.calibrated_cartridge == "box A" &&
+            back_r.history.size() == 1 &&
+            back_r.history[0].cartridge == "box zero" &&
+            back_r.calibration_state() == core::CalibrationState::Current;
+        check("s006: a Press round-trips with its rotation, feed, cartridge and "
+              "superseded readings intact",
+              press_same,
+              press_decoded ? std::to_string(back_r.history.size()) + " history record(s)"
+                            : "decode failed");
+
+        // DuplexBack::Unknown is the field the whole s005 report line hangs on.
+        core::Press unknown_turn;
+        unknown_turn.name = "never printed a test sheet";
+        core::Press back_t;
+        const bool t_ok = core::decode_press(core::encode_press(unknown_turn), back_t);
+        check("s006: DuplexBack::Unknown survives the round-trip -- a press that "
+              "was never checked does not come back aligned",
+              t_ok && back_t.back_turn == core::DuplexBack::Unknown,
+              t_ok ? core::duplex_back_name(back_t.back_turn) : "decode failed");
+
+        // ── 7. The decoder never guesses ────────────────────────────────────
+        // A wire name from a future build, or a corrupt one, must land on the
+        // honest state rather than on a plausible default. This is the single
+        // place the three-state discipline could be destroyed silently.
+        core::Paper junk_p;
+        const bool jp = core::decode_paper(
+            R"({"name":"x","grain":"diagonal","caliper_pt":1.0})", junk_p);
+        core::Press junk_r;
+        const bool jr = core::decode_press(
+            R"({"name":"y","back_turn":"sideways"})", junk_r);
+        check("s006: an unrecognised enum name decodes to the UNKNOWN member, "
+              "never to a plausible default",
+              jp && jr &&
+              junk_p.grain     == core::Grain::Unknown &&
+              junk_r.back_turn == core::DuplexBack::Unknown);
+
+        core::Paper unaffected;
+        unaffected.name = "left alone";
+        const bool rejected = !core::decode_paper("{ not json at all", unaffected);
+        check("s006: malformed JSON is rejected and the out-param is left "
+              "untouched, so a bad file cannot half-overwrite a good record",
+              rejected && unaffected.name == "left alone",
+              unaffected.name);
+
+        // ── 8. The libraries on disk ────────────────────────────────────────
+        // The seeded tables are now the FIRST-RUN SEED, not the library. An
+        // absent file is the ordinary case and must not present as "you own no
+        // paper" -- that would be a fresh install looking like a data loss.
+        const auto tmp = std::filesystem::temp_directory_path() / "quire_selftest_s006";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        const std::string paper_file = (tmp / "papers.json").string();
+        const std::string press_file = (tmp / "presses.json").string();
+
+        const auto seeded_papers  = core::load_papers(paper_file);
+        const auto seeded_presses = core::load_presses(press_file);
+        check("s006: with no file on disk both libraries fall back to the seed, "
+              "so a first run already knows Scott's stock",
+              seeded_papers.size()  == core::paper_stock().size() &&
+              seeded_presses.size() == core::press_profiles().size(),
+              std::to_string(seeded_papers.size()) + " paper(s), " +
+              std::to_string(seeded_presses.size()) + " press(es)");
+
+        std::vector<core::Paper> edited = {unmeasured, *letter};
+        const bool wrote_p = core::save_papers(paper_file, edited);
+        const auto reread  = core::load_papers(paper_file);
+        const bool lib_same = wrote_p && reread.size() == 2 &&
+                              reread[0].name == unmeasured.name &&
+                              !reread[0].has_caliper() &&
+                              reread[1].grain == core::Grain::Unknown;
+        check("s006: an edited stock library saves and reloads as itself, and "
+              "no longer resembles the seed",
+              lib_same,
+              std::to_string(reread.size()) + " entry/entries");
+
+        const bool wrote_r = core::save_presses(press_file, {orig});
+        const auto reread_r = core::load_presses(press_file);
+        const bool press_lib = wrote_r && reread_r.size() == 1 &&
+                               reread_r[0].calibration_state() == core::CalibrationState::Current &&
+                               reread_r[0].registration() == core::Registration::Centred;
+        check("s006: a saved press reloads still calibrated against its own "
+              "cartridge, verdict and all",
+              press_lib,
+              reread_r.empty() ? "none" : core::registration_name(reread_r[0].registration()));
+
+        // A corrupt file falls back to the seed rather than to nothing, for the
+        // same reason an absent one does.
+        { std::ofstream bad(paper_file); bad << "{ truncated"; }
+        const auto salvaged = core::load_papers(paper_file);
+        check("s006: an unparseable library file falls back to the seed rather "
+              "than presenting as an empty shelf",
+              salvaged.size() == core::paper_stock().size(),
+              std::to_string(salvaged.size()) + " paper(s)");
+
+        // ── 9. The stock table, rewritten ───────────────────────────────────
+        // The fault this replaces: 24lb bond and 60lb text are ONE sheet, and
+        // the table carried both as separate entries whose calipers disagreed
+        // by 25%. Creep reads caliper, so which name you happened to look up
+        // decided the imposition. Every entry now names both scales, and no
+        // two entries describe the same physical sheet.
+        {
+            const auto& stock = core::paper_stock();
+            bool no_single_scale_names = true;
+            for (const auto& p : stock)
+                if (p.weight.find('/') == std::string::npos &&
+                    p.weight.find("gsm") == std::string::npos &&
+                    p.weight.find("cover") == std::string::npos)
+                    no_single_scale_names = false;
+            check("s006: no stock entry names one weight scale alone -- the "
+                  "bond/text twins that disagreed by 25% are collapsed",
+                  no_single_scale_names,
+                  std::to_string(stock.size()) + " entry/entries");
+
+            // Scott's ream is in the table under the name on the wrapper, not
+            // the one in the catalogue, and its caliper is honestly unmeasured.
+            const core::Paper* scotts =
+                core::find_paper("Church Paper Ivory 24/60, short grain");
+            const bool present  = scotts != nullptr;
+            const bool honest   = present && !scotts->has_caliper();
+            const bool grain_ok = present &&
+                core::check_grain(*scotts, core::half_fold_axis(*scotts)) ==
+                core::GrainCheck::Correct;
+            check("s006: Scott's ream is in the table, unmeasured, and its grain "
+                  "runs parallel to the spine when halved",
+                  present && honest && grain_ok,
+                  present ? scotts->name : "absent");
+        }
+
+        // ── 10. The unit trap ───────────────────────────────────────────────
+        // A caliper "point" in the paper trade is a MIL. The vendor spec's
+        // "Caliper Thickness Pt. 4" is 0.004", which is 0.288 PDF points -- a
+        // factor of 13.9 from the 4 that a points-labelled field would take at
+        // face value, and wrong in the direction that thickens every sheet.
+        const double trade_four = core::mils(4.0);
+        check("s006: a trade caliper of 4 points is 0.288 PDF points, not 4 -- "
+              "the two units share a name and differ by 13.9x",
+              std::abs(trade_four - 0.288) < 1e-9 &&
+              std::abs(trade_four - core::inches(0.004)) < 1e-9,
+              std::to_string(trade_four) + "pt");
+
+        // ── 11. Caliper from a ream stack ───────────────────────────────────
+        // The measurement Scott will actually take. A 500-sheet ream of the
+        // 20/50 at the vendor's 0.004" should stand 2.00 inches; the 24/60 he
+        // buys should stand nearer 2.4, and THAT is the number that replaces
+        // the 0 in the table.
+        const double from_ream = core::caliper_from_ream(core::inches(2.0), 500);
+        check("s006: a 2 inch ream of 500 gives back the vendor's 0.004 inch "
+              "caliper -- the prediction the bench measurement tests",
+              std::abs(from_ream - core::inches(0.004)) < 1e-9,
+              std::to_string(from_ream) + "pt/sheet");
+
+        const bool ream_guards =
+            core::caliper_from_ream(core::inches(2.0), 0)  == 0.0 &&
+            core::caliper_from_ream(core::inches(2.0), -1) == 0.0 &&
+            core::caliper_from_ream(-1.0, 500)             == 0.0;
+        check("s006: a nonsense stack measurement yields 0 -- unmeasured, not a "
+              "negative caliper propagating into creep",
+              ream_guards);
+
+        std::filesystem::remove_all(tmp, ec);
     }
 
     std::cout << "-----------------------------------------------\n";

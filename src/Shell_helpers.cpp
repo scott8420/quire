@@ -4,6 +4,7 @@
 #include "ImposedView.hpp"
 #include "Log.hpp"
 #include "core/Recents.hpp"
+#include <gtkmm/stringlist.h>
 #include "core/TargetAdvisor.hpp"
 #include "core/Creep.hpp"
 #include "core/Paper.hpp"
@@ -171,8 +172,21 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
         head += "  \u00b7  " + Glib::Markup::escape_text(r.plan.summary()) +
                 ", " + Glib::Markup::escape_text(core::extent_fit_name(r.fit));
     m_doc_label.set_markup(head);
-    m_page_label.set_text("Page " + std::to_string(m_page) + " of " +
-                          std::to_string(n));
+    // BOTH NUMBERINGS, ALWAYS. A page has two numbers -- where it sits in the
+    // book and where it sits in its gathering -- and they disagree wildly. Show
+    // one alone and it can be mistaken for the other; show both and neither
+    // can. The gathering denominator is the gathering's FULL size even when its
+    // tail is padding, because shrinking it would make the padding invisible at
+    // exactly the moment it is worth seeing.
+    std::string pos = "Page " + std::to_string(m_page) + " of " + std::to_string(n);
+    const int sig = m_plan.signature_index_for(m_page);
+    if (sig >= 0) {
+        const auto& g = m_plan.signatures[static_cast<std::size_t>(sig)];
+        pos += "  \u00b7  imposition " + std::to_string(m_page - g.start_page + 1) +
+               " of " + std::to_string(g.pages) +
+               "  (signature " + std::to_string(sig + 1) + ")";
+    }
+    m_page_label.set_text(pos);
     m_prev_button.set_sensitive(m_page > 1);
     m_next_button.set_sensitive(m_page < n);
 
@@ -319,6 +333,7 @@ const core::Press* Shell::imposition_press() const {  // helper: decode the pres
 
 void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to the view
     m_book = core::ImposedBook{};
+    m_plan = core::SignaturePlan{};
     m_side = 0;
     m_source_sizes   = PdfDoc::SourceSizes::NoDocument;
     m_first_odd_page = 0;
@@ -348,6 +363,7 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
         return;
     }
     const core::SignaturePlan plan = core::build_plan(r.plan.sizes, m_pdf.pages());
+    m_plan = plan;              // kept: the scope dropdown labels itself from it
 
     const core::Paper* paper = imposition_paper();
     const core::Press* press = imposition_press();
@@ -371,6 +387,8 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
     bool is_left = false;
     if (m_book.locate(m_page, side, is_left)) m_side = side;
 
+    rebuild_signature_list();
+
     if (auto lg = log::get(log::Area::Shell))
         lg->info("impose: {} -> {} sides, fit={}, min gutter {}pt, creep {}",
                  plan.summary(), m_book.side_count(),
@@ -378,6 +396,60 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
                  m_book.creep_applied ? "applied" : "not applied");
 
     sync_imposed_ui();
+}
+
+int Shell::scope_signature() const {  // helper: decode the scope dropdown
+    // Entry 0 is ALWAYS the whole book, so scoping is never a mode Scott has to
+    // find his way out of. Anything else is a 1-based signature number.
+    const auto sel = m_sig_drop.get_selected();
+    if (sel == GTK_INVALID_LIST_POSITION || sel == 0) return 0;
+    const int sig = static_cast<int>(sel);
+    return sig <= m_plan.signature_count() ? sig : 0;
+}
+
+bool Shell::scope_range(int& first, int& last) const {  // helper: the scoped span
+    const int sig = scope_signature();
+    if (sig <= 0) return false;
+    const auto& g = m_plan.signatures[static_cast<std::size_t>(sig - 1)];
+    first = g.start_page;
+    // Clamp to what the DOCUMENT has. A final gathering runs past the last real
+    // page when Quire padded it, and the strip can only show pages that exist
+    // -- the invented slots are drawn in the imposed view, where they are drawn
+    // as absence on purpose. Asking the strip for them would be asking for
+    // thumbnails of pages nobody wrote.
+    const int have = m_pdf.is_open() ? m_pdf.pages() : 0;
+    last = std::min(g.last_page(), have);
+    return last >= first;
+}
+
+void Shell::rebuild_signature_list() {  // helper: repaint the scope dropdown
+    // Remember the selection by SIGNATURE NUMBER, not by row index: a re-plan
+    // (different binding, different extent) can change how many rows there are,
+    // and restoring row 7 of a shorter list would silently scope somewhere else.
+    const int was = scope_signature();
+
+    std::vector<Glib::ustring> rows;
+    rows.push_back("All pages");
+    for (int i = 0; i < m_plan.signature_count(); ++i) {
+        const auto& g = m_plan.signatures[static_cast<std::size_t>(i)];
+        std::string row = "Signature " + std::to_string(i + 1) + "  \u2014  pages " +
+                          std::to_string(g.start_page) + "\u2013" +
+                          std::to_string(g.last_page());
+        // Name the padding on the row that carries it. A gathering whose tail
+        // Quire invented is worth knowing about from the LIST, not on arrival.
+        const int have = m_pdf.is_open() ? m_pdf.pages() : 0;
+        if (have > 0 && g.last_page() > have)
+            row += "  (" + std::to_string(g.last_page() - have) + " padding)";
+        rows.push_back(row);
+    }
+
+    m_syncing = true;
+    m_sig_drop.set_model(Gtk::StringList::create(rows));
+    const int restore = (was >= 1 && was <= m_plan.signature_count()) ? was : 0;
+    m_sig_drop.set_selected(static_cast<guint>(restore));
+    m_syncing = false;
+
+    m_sig_drop.set_sensitive(m_plan.signature_count() > 0);
 }
 
 void Shell::sync_imposed_ui() {  // helper: sheet label, nav sensitivity, the report line

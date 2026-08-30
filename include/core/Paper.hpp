@@ -37,8 +37,18 @@ namespace quire::core {
 inline constexpr double kPtPerInch = 72.0;
 inline constexpr double kPtPerMm   = 72.0 / 25.4;
 
+// A UNIT TRAP WORTH NAMING. In the paper trade a caliper "point" is a MIL --
+// one thousandth of an inch -- and Scott's ream is spec'd at "Caliper Thickness
+// Pt. 4". In this app a point is 1/72". The two units share a name and differ
+// by a factor of 13.9, so a caliper field that takes "points" and is fed what
+// is printed on the wrapper is wrong by an order of magnitude and wrong in the
+// direction that silently thickens every sheet. Anything reading a trade
+// caliper converts through here; nothing types caliper_pt directly.
+inline constexpr double kPtPerMil = 72.0 / 1000.0;
+
 constexpr double inches(double v) { return v * kPtPerInch; }
 constexpr double mm(double v)     { return v * kPtPerMm; }
+constexpr double mils(double v)   { return v * kPtPerMil; }
 
 // Which sheet edge the paper's grain runs PARALLEL to. "Short grain" is the
 // trade term for stock whose fibres run parallel to the short edge.
@@ -79,10 +89,20 @@ enum class GrainCheck { Correct, WrongWay, Unknown };
 const char* grain_check_name(GrainCheck);
 GrainCheck  check_grain(const Paper&, FoldAxis spine);
 
+// Caliper from a REAM STACK HEIGHT rather than from one sheet: the division
+// averages out single-sheet error, and a compressed stack is mechanically
+// closer to what paper is at a spine fold. Records the method in source, which
+// is the point -- a bare number in the table says nothing about how it was got.
+// Nonsense in (zero or negative count, zero or negative height) yields 0.0,
+// which is the state that already means "unmeasured" everywhere else.
+double caliper_from_ream(double stack_pt, int sheets = 500);
+
 // The stock library. A table, not a form field (ARCHITECTURE): the numbers that
-// matter are measured once and then chosen by name. Calipers are trade nominals
-// for uncoated stock; a press that disagrees gets its own entry rather than a
-// fudge factor somewhere downstream.
+// matter are measured once and then chosen by name. From s006 this table is the
+// FIRST-RUN SEED rather than the library itself -- core/Profiles loads whatever
+// Scott has saved and falls back to here. Calipers are 0 (unmeasured) except
+// where a vendor figure exists, because every number that was here before was a
+// trade nominal wearing the authority of a measurement.
 const std::vector<Paper>& paper_stock();
 const Paper*              find_paper(const std::string& name);  // nullptr if absent
 

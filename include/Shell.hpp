@@ -8,6 +8,7 @@
 #include "PdfDoc.hpp"
 #include "core/Binding.hpp"
 #include "core/Imposition.hpp"
+#include "core/Signature.hpp"
 
 #include <memory>
 #include <string>
@@ -83,6 +84,7 @@ private:
     void on_recent_clear();                      // category: handler: empty the recents list
     void on_sheet_step(int delta);               // category: handler: relative printed-SIDE move
     void on_signature_step(int delta);           // category: handler: jump a whole gathering
+    void on_signature_scope();                   // category: handler: the scope dropdown changed
     void on_imposition_inputs();                 // category: handler: stock/press changed -> re-impose
     void on_dump_registry();                     // category: handler: print the live widget tree
     void on_about();                             // category: handler: open the About window (dialog-lifetime exemplar)
@@ -99,6 +101,9 @@ private:
     core::BindingMethod plan_binding() const;     // category: helper: decode the binding dropdown
     void rebuild_imposition();                    // category: helper: run core::impose and hand it to the view
     void sync_imposed_ui();                       // category: helper: sheet label, nav sensitivity, the report line
+    void rebuild_signature_list();                // category: helper: repaint the scope dropdown from the plan
+    int  scope_signature() const;                 // category: helper: decode the scope dropdown; 0 = whole book
+    bool scope_range(int& first, int& last) const;// category: helper: the scoped page span; false = whole book
     const core::Paper* imposition_paper() const;  // category: helper: decode the stock dropdown
     const core::Press* imposition_press() const;  // category: helper: decode the press dropdown
 
@@ -154,6 +159,12 @@ private:
     core::ImposedBook m_book;
     int          m_side = 0;               // index into m_book.sheets -- a printed SIDE
 
+    // s006: the plan is kept rather than discarded after imposing, because the
+    // SCOPE dropdown labels itself from it -- "Signature 7 -- pages 97-112" is
+    // a fact about the gathering, and the gathering lives here. One plan, three
+    // readers (the imposition, the scope list, the page label).
+    core::SignaturePlan m_plan;
+
     // The sweep's verdict, held so the report line can say it. Three states:
     // "never asked" is not "one size" and is not "several" (PdfDoc.hpp).
     PdfDoc::SourceSizes m_source_sizes  = PdfDoc::SourceSizes::NoDocument;
@@ -161,6 +172,13 @@ private:
     ImposedView* m_imposed_view = nullptr; // managed by the page it sits in
 
     widgets::Box       m_imposed_page;     // vertical
+    // s006: the scope. Sits ABOVE the nav buttons because it sets what they
+    // move within: pick a gathering and prev/next step inside it and stop at
+    // its ends, which is how you can tell the scope is real. Entry 0 is always
+    // the whole book, so scoping is never a mode you have to find a way out of.
+    widgets::DropDown  m_sig_drop;
+    widgets::Label     m_sig_scope_label;
+
     widgets::DropDown  m_stock_drop;       // seeded stock; the EDITOR is s006
     widgets::DropDown  m_press_drop;       // seeded profiles; ditto
     widgets::Label     m_sheet_label;      // "Signature 3 of 13 -- sheet 2 of 4, front"

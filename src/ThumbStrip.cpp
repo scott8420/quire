@@ -40,6 +40,7 @@ void ThumbStrip::clear_rows() {
     for (Gtk::Button* b : m_buttons) m_row.remove(*b);   // managed: removal frees
     m_buttons.clear();
     m_areas.clear();
+    m_pages.clear();
     m_cache.clear();
     m_next = 1;
 }
@@ -47,6 +48,28 @@ void ThumbStrip::clear_rows() {
 void ThumbStrip::set_document(const PdfDoc* doc) {
     m_doc     = doc;
     m_current = 1;
+    // A new document invalidates a scope taken against the old one: signature 7
+    // of the last book is not signature 7 of this one, and silently carrying
+    // the span across would show a stranger's pages under a stale label.
+    m_first = m_last = 0;
+    rebuild();
+}
+
+int ThumbStrip::first_page() const {
+    if (!m_doc || !m_doc->is_open()) return 1;
+    return m_first >= 1 ? std::min(m_first, m_doc->pages()) : 1;
+}
+
+int ThumbStrip::last_page() const {
+    if (!m_doc || !m_doc->is_open()) return 0;
+    const int n = m_doc->pages();
+    return (m_last >= 1) ? std::clamp(m_last, first_page(), n) : n;
+}
+
+void ThumbStrip::set_range(int first, int last) {
+    if (first == m_first && last == m_last) return;   // no needless rebuild
+    m_first = first;
+    m_last  = last;
     rebuild();
 }
 
@@ -54,12 +77,20 @@ void ThumbStrip::rebuild() {
     clear_rows();
     if (!m_doc || !m_doc->is_open()) return;
 
-    const int n = m_doc->pages();
-    m_cache.resize(static_cast<std::size_t>(n));
-    m_buttons.reserve(static_cast<std::size_t>(n));
-    m_areas.reserve(static_cast<std::size_t>(n));
+    const int n     = m_doc->pages();
+    const int lo    = first_page();
+    const int hi    = last_page();
+    const int shown = std::max(0, hi - lo + 1);
 
-    for (int page = 1; page <= n; ++page) {
+    // The cache stays indexed by page-1 across the WHOLE book even when the
+    // strip is scoped, so narrowing to a gathering and widening back again
+    // costs no re-render -- the surfaces already made are still the right ones.
+    m_cache.resize(static_cast<std::size_t>(n));
+    m_buttons.reserve(static_cast<std::size_t>(shown));
+    m_areas.reserve(static_cast<std::size_t>(shown));
+    m_pages.reserve(static_cast<std::size_t>(shown));
+
+    for (int page = lo; page <= hi; ++page) {
         // Per-row widgets are named for the Inspector but NOT registered:
         // hundreds of rebuilt-on-open row internals would turn the live address
         // book into a dumping ground, which is exactly what the unregistered
@@ -116,45 +147,58 @@ void ThumbStrip::rebuild() {
         m_row.append(*button);
         m_buttons.push_back(button);
         m_areas.push_back(area);
+        m_pages.push_back(page);          // button index -> SOURCE page number
     }
 
-    set_current(1);
+    set_current(lo);
 
     // Fill the cache from idle, one page per turn, so the window paints now and
     // the thumbnails arrive behind it.
-    m_next = 1;
+    m_next = lo;
     m_idle = Glib::signal_idle().connect(sigc::mem_fun(*this, &ThumbStrip::render_one),
                                          Glib::PRIORITY_DEFAULT_IDLE);
     if (auto lg = log::get(log::Area::Pdf))
-        lg->info("thumbnails: {} frame(s) laid out, rendering in the background", n);
+        lg->info("thumbnails: {} frame(s) laid out (pages {}-{} of {}), "
+                 "rendering in the background", shown, lo, hi, n);
 }
 
 bool ThumbStrip::render_one() {
     if (!m_doc || !m_doc->is_open()) return false;
-    if (m_next > static_cast<int>(m_cache.size())) {
+    if (m_next > last_page()) {
         if (auto lg = log::get(log::Area::Pdf))
-            lg->info("thumbnails: all {} rendered", m_cache.size());
+            lg->info("thumbnails: all {} shown frame(s) rendered", m_areas.size());
         return false;                       // done; the connection retires
     }
 
     const int page = m_next++;
-    m_cache[static_cast<std::size_t>(page - 1)] =
-        m_doc->render_to_surface(page, kThumbHeight);
-    if (page - 1 < static_cast<int>(m_areas.size()))
-        m_areas[static_cast<std::size_t>(page - 1)]->queue_draw();
+    // Already rendered under a previous scope? Then there is nothing to do but
+    // repaint -- this is the whole reason the cache is book-indexed.
+    auto& slot = m_cache[static_cast<std::size_t>(page - 1)];
+    if (!slot) slot = m_doc->render_to_surface(page, kThumbHeight);
+
+    const int i = page - first_page();      // position in the SHOWN strip
+    if (i >= 0 && i < static_cast<int>(m_areas.size()))
+        m_areas[static_cast<std::size_t>(i)]->queue_draw();
     return true;                            // more to do
 }
 
 void ThumbStrip::set_current(int page) {
     if (m_buttons.empty()) return;
     const int n = static_cast<int>(m_buttons.size());
-    m_current = std::clamp(page, 1, n);
+    m_current = std::clamp(page, first_page(), last_page());
+
+    // Page number -> position in the shown strip. Under a scope these differ,
+    // and conflating them is how a filtered strip highlights the wrong frame.
+    int sel = -1;
+    for (int i = 0; i < n; ++i)
+        if (m_pages[static_cast<std::size_t>(i)] == m_current) { sel = i; break; }
 
     // The frame IS the selection marker. No CSS provider, no theme assumption:
     // one button has a frame and the rest do not, which reads correctly under
     // any theme and under both light and dark.
     for (int i = 0; i < n; ++i)
-        m_buttons[static_cast<std::size_t>(i)]->set_has_frame(i == m_current - 1);
+        m_buttons[static_cast<std::size_t>(i)]->set_has_frame(i == sel);
+    if (sel < 0) return;                    // current page is outside the scope
 
     // Scroll it into view. Before first allocation the width is zero and there
     // is nothing sensible to scroll to, so this quietly does nothing -- the
@@ -162,7 +206,7 @@ void ThumbStrip::set_current(int page) {
     auto adj = get_hadjustment();
     if (!adj) return;
     Gtk::Allocation a =
-        m_buttons[static_cast<std::size_t>(m_current - 1)]->get_allocation();
+        m_buttons[static_cast<std::size_t>(sel)]->get_allocation();
     if (a.get_width() <= 0) return;
     const double centre = a.get_x() + a.get_width() / 2.0;
     const double want   = centre - adj->get_page_size() / 2.0;

@@ -3,6 +3,7 @@
 #include "ShortcutsDialog.hpp"
 #include "Log.hpp"
 #include "Registry.hpp"
+#include "ThumbStrip.hpp"
 #include "core/Recents.hpp"
 
 #include <gtkmm/filedialog.h>
@@ -107,10 +108,49 @@ void Shell::on_about() {  // handler: open the About window (dialog-lifetime exe
 
 void Shell::on_sheet_step(int delta) {  // handler: relative printed-SIDE move
     if (m_book.empty()) return;
-    const int next = std::clamp(m_side + delta, 0, m_book.side_count() - 1);
+    int lo = 0, hi = m_book.side_count() - 1;
+
+    // Under a scope, stepping stops at the gathering's ends. Walking silently
+    // out of the gathering the dropdown says you are reviewing would be the
+    // surface disagreeing with the control above it -- and the buttons going
+    // insensitive at the ends is the only way to SEE that the scope is real.
+    const int sig = scope_signature();
+    if (sig > 0) {
+        bool found = false;
+        for (int i = 0; i < m_book.side_count(); ++i) {
+            if (m_book.sheets[static_cast<std::size_t>(i)].signature_index != sig - 1)
+                continue;
+            if (!found) { lo = i; found = true; }
+            hi = i;
+        }
+    }
+
+    const int next = std::clamp(m_side + delta, lo, hi);
     if (next == m_side) return;
     m_side = next;
     sync_imposed_ui();
+}
+
+void Shell::on_signature_scope() {  // handler: the scope dropdown changed
+    if (m_syncing) return;          // programmatic write, not user intent
+
+    int first = 0, last = 0;
+    if (scope_range(first, last)) {
+        if (m_thumb_strip) m_thumb_strip->set_range(first, last);
+        // Land on the gathering's first side, so choosing a signature takes you
+        // to its sheet 1 front rather than leaving you wherever you were.
+        const int sig = scope_signature();
+        for (int i = 0; i < m_book.side_count(); ++i) {
+            if (m_book.sheets[static_cast<std::size_t>(i)].signature_index == sig - 1) {
+                m_side = i;
+                break;
+            }
+        }
+    } else {
+        if (m_thumb_strip) m_thumb_strip->set_range(0, 0);   // the whole book
+    }
+    sync_imposed_ui();
+    sync_page_ui();
 }
 
 void Shell::on_signature_step(int delta) {  // handler: jump a whole gathering

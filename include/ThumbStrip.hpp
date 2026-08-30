@@ -50,6 +50,17 @@ public:
     void set_document(const PdfDoc* doc);   // non-owning; nullptr = closed
     void set_current(int page);             // 1-based; highlights and scrolls to it
 
+    // s006: narrow the strip to one gathering. [first, last] inclusive, 1-based
+    // SOURCE page numbers; (0, 0) is the whole book and is the default.
+    //
+    // The strip stays the BOOK's view -- the header note above still holds. A
+    // filtered strip is not the sheet's view wearing the book's clothes: the
+    // numbers on the frames are still source numbers and the order is still
+    // reading order, which is what you check text against. The sheet's pairing
+    // (page 2 backing page 15) stays next door in the imposed view, where the
+    // fold is drawn to explain it.
+    void set_range(int first, int last);
+
     // Emitted when a thumbnail is clicked. The Shell owns "what page are we
     // on"; the strip only reports the request, so the page number has exactly
     // one owner and the strip and the page view cannot disagree about it.
@@ -64,8 +75,17 @@ private:
     int           m_current = 1;
     int           m_next    = 1;            // next page the idle handler will render
 
+    // The visible span, 1-based inclusive. 0/0 means the whole document. Kept
+    // as source page numbers rather than as indices so that every other member
+    // here can go on meaning what it meant -- m_cache is still indexed by
+    // page-1 across the WHOLE book, so scoping and unscoping costs no re-render.
+    int m_first = 0, m_last = 0;
+    int first_page() const;                 // resolved against the document
+    int last_page()  const;
+
     widgets::Box m_row;                     // horizontal; one column per page
 
+    std::vector<int>                                 m_pages;     // index -> source page
     std::vector<Gtk::Button*>                        m_buttons;   // managed
     std::vector<Gtk::DrawingArea*>                   m_areas;     // managed
     std::vector<Cairo::RefPtr<Cairo::ImageSurface>>  m_cache;     // index = page-1

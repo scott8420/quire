@@ -33,6 +33,11 @@ add_library(quire_core STATIC
     # and the short gathering goes where the binder puts it.
     src/core/Paper.cpp
     src/core/Press.cpp
+    # s006 -- the persistence pump for the two remembered things. Encode and
+    # decode adjacent in one file so a write can't skew from its read; the
+    # caller resolves the path, so the core still doesn't know what XDG is. The
+    # seeded tables above become the FIRST-RUN SEED rather than the library.
+    src/core/Profiles.cpp
     src/core/Binding.cpp
     src/core/Signature.cpp
     src/core/PlanSolver.cpp
