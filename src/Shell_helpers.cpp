@@ -36,6 +36,37 @@ std::string Shell::recents_file() const {  // helper: XDG path (UI-side resoluti
         .string();
 }
 
+std::string Shell::presses_file() const {  // helper: the press library's XDG path
+    // s009 chunk 3: beside papers.json, for the same reason -- these are
+    // measurements of Scott's machines, and they belong with his settings.
+    return (std::filesystem::path(Glib::get_user_config_dir()) / "quire" / "presses.json")
+        .string();
+}
+
+std::string Shell::papers_file() const {  // helper: the stock library's XDG path
+    // CONFIG, not data: the library is settings Scott chose and measured, and
+    // it is what a backup of ~/.config should carry. Same seam as recents --
+    // the UI resolves, the core takes a plain path.
+    return (std::filesystem::path(Glib::get_user_config_dir()) / "quire" / "papers.json")
+        .string();
+}
+
+void Shell::reload_stock_drop(const std::string& keep_name) {  // helper: repaint from m_papers
+    // Re-select BY NAME, for the reason the scope list restores by signature
+    // number: an edit can add, remove or reorder rows, and restoring row 2 of
+    // a different list would silently change the paper the book is on.
+    std::vector<Glib::ustring> names;
+    guint keep = 0;
+    for (std::size_t i = 0; i < m_papers.size(); ++i) {
+        names.push_back(m_papers[i].name);
+        if (m_papers[i].name == keep_name) keep = static_cast<guint>(i);
+    }
+    m_syncing = true;
+    m_stock_drop.set_model(Gtk::StringList::create(names));
+    m_stock_drop.set_selected(keep);
+    m_syncing = false;
+}
+
 void Shell::note_recent(const std::string& path) {  // helper: push + persist + repaint
     if (path.empty()) return;
     core::recents_add(m_recents, path);
@@ -90,7 +121,11 @@ void Shell::rebuild_recents_page() {  // helper: repaint the live list page
         // so the two surfaces stay one mechanism (CANON: two surfaces, one
         // mechanism). The filename is the label; the full path is the tooltip.
         auto* btn = Gtk::make_managed<Gtk::Button>();
-        auto* lbl = Gtk::make_managed<Gtk::Label>(Glib::path_get_basename(p));
+        // A project is a folder; say so, because it opens differently.
+        std::error_code dec;
+        const bool is_project = std::filesystem::is_directory(p, dec);
+        auto* lbl = Gtk::make_managed<Gtk::Label>(
+            Glib::path_get_basename(p) + (is_project ? "  \u2014 project" : ""));
         lbl->set_xalign(0.0f);
         lbl->set_ellipsize(Pango::EllipsizeMode::MIDDLE);
         btn->set_child(*lbl);
@@ -111,8 +146,11 @@ void Shell::rebuild_recents_page() {  // helper: repaint the live list page
 // whose symptom is that both views are right and they disagree.
 // ─────────────────────────────────────────────────────────────────────────────
 
-void Shell::open_pdf(const std::string& path) {  // helper: load + wire every surface
+void Shell::open_pdf(const std::string& path, bool remember) {  // helper: load + wire every surface
     if (path.empty()) return;
+    // s009 3b: opening a book shows the book. Whatever page the viewer was on,
+    // the spreads are what the newcomer opened the file to see.
+    m_section = Section::Spreads;
 
     std::string error;
     if (!m_pdf.open(path, error)) {
@@ -137,7 +175,7 @@ void Shell::open_pdf(const std::string& path) {  // helper: load + wire every su
     if (m_page_view)   m_page_view->set_document(&m_pdf);
     if (m_thumb_strip) m_thumb_strip->set_document(&m_pdf);
 
-    note_recent(path);   // the recents list now carries the app's real data
+    if (remember) note_recent(path);   // the recents list carries the app's real data
     sync_page_ui();
 
     // The extent the advisor is asked about follows the open document until
@@ -227,14 +265,31 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
 
 // ── s009: the main view and the sidebar's states ─────────────────────────────
 
-void Shell::sync_main_view() {  // helper: empty / reading / sheet
-    // DERIVED, never set: no book means the empty page whatever the toggle
-    // says, and the toggle is remembered so opening a book lands on the order
-    // that was asked for.
-    const char* want = !m_pdf.is_open() ? "empty"
-                     : m_reading_mode    ? "preview"
-                                         : "imposed";
+void Shell::show_section(Section s) {  // helper: point the viewer at a page
+    m_section = s;
+    sync_main_view();
+}
+
+void Shell::sync_main_view() {  // helper: a section page, or empty / reading / sheet
+    // DERIVED, never set. s009 3b: a section page when one is chosen; otherwise
+    // the spreads -- and no book means the empty page whatever the toggle says,
+    // the toggle remembered so opening a book lands on the order asked for.
+    const char* want = nullptr;
+    switch (m_section) {
+        case Section::Book:      want = "sec.book";  break;
+        case Section::Paper:     want = "sec.paper"; break;
+        case Section::Calibrate: want = "sec.cal";   break;
+        case Section::Preflight: want = "sec.pre";   break;
+        case Section::Print:     want = "sec.print"; break;
+        case Section::Spreads:
+            want = !m_pdf.is_open() ? "empty" : m_reading_mode ? "preview" : "imposed";
+            break;
+    }
     if (m_stack.get_visible_child_name() != want) m_stack.set_visible_child(want);
+    // The Sheet / Reading toggle is a choice between the two SPREAD views, so it
+    // is shown only when it can change what is on screen.
+    if (m_mode_box)
+        m_mode_box->set_visible(m_section == Section::Spreads && m_pdf.is_open());
 }
 
 namespace {
@@ -258,6 +313,27 @@ void Shell::sync_sidebar_status() {  // helper: each section's state chip
         set_chip(m_chip_book, "Done", "success");
 
     const core::Paper* paper = imposition_paper();
+    if (paper) {
+        // The chosen stock in words, under the dropdown, so the number that
+        // matters -- thickness -- is visible without opening the editor.
+        char size[64];
+        std::snprintf(size, sizeof size, "%g \u00d7 %g in",
+                      paper->width_pt / core::kPtPerInch, paper->height_pt / core::kPtPerInch);
+        std::string d = Glib::Markup::escape_text(size).raw() + " \u00b7 " +
+                        Glib::Markup::escape_text(core::grain_name(paper->grain)).raw();
+        if (!paper->weight.empty())
+            d += " \u00b7 " + Glib::Markup::escape_text(paper->weight).raw();
+        if (paper->has_caliper()) {
+            char t[64];
+            std::snprintf(t, sizeof t, "%.4f in", paper->caliper_pt / core::kPtPerInch);
+            d += "\nThickness " + std::string(t) + " per sheet";
+        } else {
+            d += "\nThickness <b>never measured</b>";
+        }
+        m_stock_detail.set_markup(d);
+    } else {
+        m_stock_detail.set_text("");
+    }
     if (!paper)
         set_chip(m_chip_paper, "Choose", "warning");
     else if (!paper->has_caliper())
@@ -279,6 +355,218 @@ void Shell::sync_sidebar_status() {  // helper: each section's state chip
 
     const int sigs = m_plan.signature_count();
     set_chip(m_chip_sigs, sigs > 0 ? std::to_string(sigs).c_str() : "\u2014", "dim-label");
+
+    sync_navigator_values();
+}
+
+// s009 3b: the navigator's read-only values, and the two press lines the
+// viewer pages carry. Each line is what IS set, in words; "never measured"
+// where nothing was.
+void Shell::sync_navigator_values() {  // helper: the navigator's values
+    auto esc = [](const std::string& s) { return Glib::Markup::escape_text(s).raw(); };
+    auto small = [](const std::string& s) { return "<small>" + s + "</small>"; };
+    const char* dot = " \u00b7 ";
+
+    // Book
+    {
+        std::string v;
+        if (!m_pdf.is_open()) {
+            v = "<i>No manuscript open</i>";
+        } else {
+            v = esc(m_pdf.filename()) + dot +
+                std::to_string(m_pdf.pages()) + " pp";
+            if (!m_plan.empty())
+                v += "\n" + std::to_string(m_plan.signature_count()) + " signatures";
+            else
+                v += "\nDoes not gather";
+        }
+        v += "\n" + (m_project_folder.empty()
+                         ? std::string("Not saved as a project")
+                         : "Project " + esc(Glib::path_get_basename(m_project_folder)));
+        m_sum_book.set_markup(small(v));
+    }
+
+    const core::Paper* paper = imposition_paper();
+    const core::Press* press = imposition_press();
+
+    // Paper & Press
+    {
+        std::string v = paper ? esc(paper->name) : std::string("<i>No stock chosen</i>");
+        if (paper)
+            v += paper->has_caliper()
+                     ? [&] { char t[48]; std::snprintf(t, sizeof t, "\n%.4f in per sheet",
+                                                       paper->caliper_pt / core::kPtPerInch);
+                             return std::string(t); }()
+                     : std::string("\nThickness never measured");
+        v += "\n" + (press ? esc(press->name) : std::string("<i>No printer chosen</i>"));
+        m_sum_paper.set_markup(small(v));
+    }
+
+    // Calibrate, and the two press lines on the viewer pages.
+    {
+        std::string turn = "never measured", scale = "never measured";
+        if (press) {
+            if (!press->duplex) turn = "not a duplex printer";
+            else if (press->back_turn != core::DuplexBack::Unknown)
+                turn = core::duplex_back_name(press->back_turn);
+            scale = press->scale.describe();
+        }
+        std::string centring = "never measured";
+        if (press && press->calibrated()) {
+            auto side = [](const core::DuplexOffset& o) {
+                char t[64];
+                std::snprintf(t, sizeof t, "%+.1f, %+.1f mm",
+                              o.dx_pt / core::kPtPerMm, o.dy_pt / core::kPtPerMm);
+                return std::string(t);
+            };
+            // As MOVED (right and up positive), the arrows' convention.
+            centring = "front " + side(press->front_offset);
+            if (press->duplex) centring += " \u00b7 back " + side(press->back_offset);
+        }
+        m_sum_cal.set_markup(small("Back side: " + esc(turn) + "\nScale: " + esc(scale) +
+                                   "\nCentring: " + esc(centring)));
+
+        if (press) {
+            m_press_detail.set_markup(
+                std::string(press->duplex ? "Duplex" : "Single-sided") + dot +
+                "back side " + esc(turn) + dot + "scale " + esc(scale));
+            m_cal_scale_label.set_markup(
+                press->scale.measured()
+                    ? "<b>" + esc(scale) + "</b>. The export enlarges every side "
+                      "by that much about the sheet centre, so print the "
+                      "signatures at 100%."
+                    : std::string("<b>Never measured.</b> Signatures export at 1:1 "
+                                  "until the diagonal on the calibration sheet is "
+                                  "measured and entered."));
+        } else {
+            m_press_detail.set_text("");
+            m_cal_scale_label.set_markup("<i>Choose a printer first.</i>");
+        }
+
+        // s009 3c: the line to measure, for THIS stock, and the spin follows
+        // the recorded reading -- but never while Scott is typing in it.
+        const int true_mm = paper ? core::diagonal_true_mm(paper->long_edge_pt(),
+                                                           paper->short_edge_pt())
+                                  : 0;
+        // EXPECTED values, from the stock. The sheet prints landscape, so the
+        // vertical centre line sits half the LONG edge in from the left edge
+        // and the horizontal one half the SHORT edge down from the top.
+        // Rounded to the tenth ONCE, here, so the label, the spins and the
+        // handlers all mean the same number (half of 8.5 in is 107.95 mm;
+        // printf and std::round disagreed about it).
+        auto to_tenth = [](double v) { return std::round(v * 10.0) / 10.0; };
+        const double exp_x = paper ? to_tenth(paper->long_edge_pt()  / 2.0 / core::kPtPerMm) : 0.0;
+        const double exp_y = paper ? to_tenth(paper->short_edge_pt() / 2.0 / core::kPtPerMm) : 0.0;
+        {
+            char t[32];
+            const std::string diag = true_mm > 0 ? std::to_string(true_mm) + ".0" : "\u2014";
+            if (m_exp_scale_a) m_exp_scale_a->set_text(diag);
+            if (m_exp_scale_b) m_exp_scale_b->set_text(diag);
+            // Centring is read off the centre scale: on a centred sheet the
+            // crease crosses it at zero.
+            (void)t;
+            for (auto* l : m_exp_x) if (l) l->set_text("0.0");
+            for (auto* l : m_exp_y) if (l) l->set_text("0.0");
+        }
+        // The centring, in the arrows' own words: how far each side's image
+        // has been MOVED, and which way.
+        auto moved = [](const core::DuplexOffset& o) {
+            const double x = o.dx_pt / core::kPtPerMm, y = o.dy_pt / core::kPtPerMm;
+            if (std::abs(x) < 0.05 && std::abs(y) < 0.05) return std::string("set: none");
+            char t[96];
+            std::string s;
+            if (std::abs(x) >= 0.05) {
+                std::snprintf(t, sizeof t, "%.1f mm %s", std::abs(x), x > 0 ? "right" : "left");
+                s += t;
+            }
+            if (std::abs(y) >= 0.05) {
+                std::snprintf(t, sizeof t, "%s%.1f mm %s", s.empty() ? "" : ", ",
+                              std::abs(y), y > 0 ? "up" : "down");
+                s += t;
+            }
+            return "set: " + s;
+        };
+        if (press) {
+            if (m_jog_label[0]) m_jog_label[0]->set_text(moved(press->front_offset));
+            if (m_jog_label[1]) m_jog_label[1]->set_text(press->duplex ? moved(press->back_offset)
+                                                                       : "one-sided printer");
+        }
+        m_scale_true_label.set_markup(
+            press && press->calibrated()
+                ? "Last set " + Glib::Markup::escape_text(press->calibrated_on).raw() +
+                      ". The export moves each side by exactly this."
+                : std::string("Not set yet \u2014 signatures export unshifted."));
+        // A ratio recorded against a DIFFERENT line (an earlier sheet, another
+        // stock) is still a ratio, and still what the export uses -- but say
+        // so, because the page is about to ask for a reading off this line.
+        if (press && press->scale.measured() && true_mm > 0 &&
+            press->scale.true_mm != true_mm) {
+            m_cal_scale_label.set_markup(
+                "<b>" + Glib::Markup::escape_text(press->scale.describe()).raw() +
+                "</b>, recorded against a <b>" + std::to_string(press->scale.true_mm) +
+                " mm</b> line on an earlier sheet. The export still uses it. This "
+                "sheet's line is " + std::to_string(true_mm) + " mm \u2014 record a "
+                "reading off it to replace the old one.");
+        }
+        if (!m_scale_spin.has_focus() && true_mm > 0) {
+            const bool same_line = press && press->scale.measured() &&
+                                   press->scale.true_mm == true_mm;
+            m_scale_spin.set_value(same_line ? press->scale.measured_mm : true_mm);
+        }
+        if (!m_check_spin.has_focus() && true_mm > 0 &&
+            std::abs(m_check_spin.get_value() - true_mm) > 50.0)
+            m_check_spin.set_value(true_mm);   // a different stock's line; start near it
+        // Centring spins: filled from the press only when the press's values
+        // change, so a half-typed set of four is never overwritten mid-entry.
+        if (press) {
+            char key[160];
+            std::snprintf(key, sizeof key, "%s|%.4f|%.4f|%.4f|%.4f", press->name.c_str(),
+                          press->front_offset.dx_pt, press->front_offset.dy_pt,
+                          press->back_offset.dx_pt, press->back_offset.dy_pt);
+            if (m_cen_shown_for != key) {
+                m_cen_shown_for = key;
+                // The reading is where the spread LANDED; the stored offset is
+                // the opposite move. Show the reading.
+                auto r = [](double pt) {
+                    return std::round(core::landed_from_offset_mm(pt) * 10.0) / 10.0;
+                };
+                m_cen_fx.set_value(r(press->front_offset.dx_pt));
+                m_cen_fy.set_value(r(press->front_offset.dy_pt));
+                m_cen_bx.set_value(r(press->back_offset.dx_pt));
+                m_cen_by.set_value(r(press->back_offset.dy_pt));
+            }
+            // The corrected sheet's centring actuals start at expected: zero.
+            (void)exp_x; (void)exp_y;
+        }
+        for (auto* s : {&m_cen_bx, &m_cen_by, &m_chk_bx, &m_chk_by})
+            s->set_sensitive(press && press->duplex);
+        m_cen_record.set_sensitive(press != nullptr);
+        const bool can_record = press && true_mm > 0;
+        m_scale_record.set_sensitive(can_record);
+        m_scale_forget.set_sensitive(press && press->scale.measured());
+        m_turn_upright.set_sensitive(press && press->duplex);
+        m_turn_turned.set_sensitive(press && press->duplex);
+        m_cal_print.set_sensitive(press && paper);
+        m_cal_check.set_sensitive(press && paper && press->scale.measured());
+        m_check_compare.set_sensitive(press && press->scale.measured());
+    }
+
+    // Preflight: the verdict in one line, the whole report on its page.
+    {
+        std::string v;
+        if (m_book.empty()) {
+            v = "<i>Nothing on sheets yet</i>";
+        } else {
+            char g[64];
+            std::snprintf(g, sizeof g, "closest to fold %.2f pt", m_book.min_gutter_pt);
+            v = esc(core::sheet_fit_name(m_book.fit)) + "\n" + g;
+            v += m_book.creep_applied ? "\ncreep applied" : "\ncreep not applied";
+        }
+        m_sum_pre.set_markup(small(v));
+    }
+
+    // Print: what Export would do now, or why it can't.
+    m_sum_print.set_markup(small(esc(m_print_note.get_text())));
 }
 
 void Shell::sync_signature_list() {  // helper: the sidebar list follows the scope
@@ -403,13 +691,13 @@ std::string inches_of(double v_pt) {
 }  // namespace
 
 const core::Paper* Shell::imposition_paper() const {  // helper: decode the stock dropdown
-    const auto& stock = core::paper_stock();
+    const auto& stock = m_papers;   // s009: the live library
     const std::size_t i = m_stock_drop.get_selected();
     return i < stock.size() ? &stock[i] : nullptr;
 }
 
 const core::Press* Shell::imposition_press() const {  // helper: decode the press dropdown
-    const auto& presses = core::press_profiles();
+    const auto& presses = m_presses;   // s009 chunk 3: the live library
     const std::size_t i = m_press_drop.get_selected();
     return i < presses.size() ? &presses[i] : nullptr;
 }
@@ -461,11 +749,11 @@ void Shell::adopt_project(const core::Project& p) {  // helper: a record back in
     // longer in the table the dropdown is left alone and the project label says
     // so -- report, don't correct. The project keeps its own embedded copy
     // either way, so what the book WAS printed on is never lost to a table edit.
-    const auto& stock = core::paper_stock();
+    const auto& stock = m_papers;   // s009: the live library
     for (std::size_t i = 0; i < stock.size(); ++i)
         if (stock[i].name == p.paper.name) { m_stock_drop.set_selected(i); break; }
 
-    const auto& presses = core::press_profiles();
+    const auto& presses = m_presses;   // s009 chunk 3: the live library
     for (std::size_t i = 0; i < presses.size(); ++i)
         if (presses[i].name == p.press.name) { m_press_drop.set_selected(i); break; }
 }
@@ -503,7 +791,11 @@ bool Shell::open_project_folder(const std::string& folder, bool report) {
     // not a reason to refuse to open the book.
     const auto L   = core::layout_for(folder, p);
     const auto loc = core::resolve_source(p, L.project_file);
-    if (loc.found()) open_pdf(loc.path);
+    if (loc.found()) open_pdf(loc.path, false);
+
+    // s009: the FOLDER is remembered, so reopening a recent project opens the
+    // project -- its record, its stock and press -- and not a bare manuscript.
+    note_recent(folder);
 
     adopt_project(p);
     sync_project_ui();
@@ -528,6 +820,17 @@ bool Shell::open_project_folder(const std::string& folder, bool report) {
 // second opinion here would be a rule that says no to a valid file with the
 // wrong suffix. Report, don't correct -- the same principle the calibration
 // sheet is built on, applied to argv.
+void Shell::reopen_last_project() {  // glue: a plain launch resumes the last project
+    if (m_pdf.is_open() || !m_project_folder.empty()) return;   // something is open
+    if (m_recents.empty()) return;
+    const std::string& last = m_recents.front();
+    std::error_code ec;
+    if (!std::filesystem::is_directory(last, ec)) return;   // last was a PDF, or gone
+    if (auto lg = log::get(log::Area::Shell))
+        lg->info("launch: reopening the last project {}", last);
+    open_path(last);
+}
+
 void Shell::open_path(const std::string& path) {  // glue: argv -> the right verb
     if (path.empty()) return;
 
@@ -587,6 +890,7 @@ void Shell::sync_project_ui() {  // helper: title, project line, action sensitiv
     else
         m_print_note.set_text("Writes each signature as its own PDF into the "
                               "project\u2019s signatures/ folder.");
+    sync_navigator_values();   // s009 3b: the Book and Print values follow the project
 
     if (!open) {
         set_title("Quire");
@@ -912,7 +1216,9 @@ void Shell::sync_imposed_ui() {  // helper: sheet label, nav sensitivity, the re
             out += "<b>not a duplex press</b> \u2014 back sides carry no "
                    "registration offset here.";
         } else {
-            out += "back offset " + pt(press->back_offset.dx_pt) + ", " +
+            out += "front offset " + pt(press->front_offset.dx_pt) + ", " +
+                   pt(press->front_offset.dy_pt) + " pt; back offset " +
+                   pt(press->back_offset.dx_pt) + ", " +
                    pt(press->back_offset.dy_pt) + " pt; duplex back turn is <b>" +
                    Glib::Markup::escape_text(core::duplex_back_name(press->back_turn)) +
                    "</b>";
@@ -923,6 +1229,18 @@ void Shell::sync_imposed_ui() {  // helper: sheet label, nav sensitivity, the re
             else
                 out += ".";
         }
+
+        // 6. s009: the scale the export applies. Reported in the ratio's own
+        //    terms, and an unmeasured press says it is exporting 1:1 because
+        //    nobody measured it -- not that it measured true.
+        out += "\nScale: ";
+        if (press->scale.measured())
+            out += "<b>" + Glib::Markup::escape_text(press->scale.describe()) +
+                   "</b> \u2014 the export enlarges every side by that much about "
+                   "the sheet centre, so print it at 100%.";
+        else
+            out += "<b>never measured</b> \u2014 exported 1:1. Print the "
+                   "calibration sheet and measure its diagonal.";
     }
 
     m_report_label.set_markup(out);

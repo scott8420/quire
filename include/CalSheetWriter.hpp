@@ -51,8 +51,18 @@ namespace quire::calsheet {
 //
 // Every side must be the same size. A PDF whose two pages disagree would be a
 // duplex job the press has to letterbox, and it could only arise from a bug.
+//
+// `press_scale` (s009): 1.0 for a calibration sheet, always. A CHECK sheet passes the
+// press's recorded true/measured, applied uniformly about the sheet centre --
+// the same correction, about the same point, that the exporter applies to the
+// signatures, so the check tests what the book will actually get.
+//
+// `front_shift` / `back_shift` (s009): a check sheet's per-side centring, the
+// press's front_offset / back_offset -- again exactly what the exporter applies.
+// Zero, always, for a calibration sheet.
 bool write_pdf(const std::vector<core::CalibrationDrawing>& sides,
-               const std::string& path, std::string& error);
+               const std::string& path, std::string& error, double press_scale = 1.0,
+               core::DuplexOffset front_shift = {}, core::DuplexOffset back_shift = {});
 
 // Today, ISO-8601, for stamping the sheet. Lives here rather than in core
 // because core has no clock by design -- `calibration_spec_for` takes the date

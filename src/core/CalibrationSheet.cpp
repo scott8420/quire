@@ -1,5 +1,6 @@
 #include "core/CalibrationSheet.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -7,11 +8,11 @@ namespace quire::core {
 
 const char* tick_rank_name(TickRank r) {
     switch (r) {
-        case TickRank::Sixteenth: return "sixteenth";
-        case TickRank::Quarter:   return "quarter";
-        case TickRank::Inch:      return "inch";
+        case TickRank::Mm:   return "mm";
+        case TickRank::Five: return "five";
+        case TickRank::Zero: return "zero";
     }
-    return "sixteenth";
+    return "mm";
 }
 
 const char* axis_name(Axis a) { return a == Axis::X ? "x" : "y"; }
@@ -19,6 +20,10 @@ const char* axis_name(Axis a) { return a == Axis::X ? "x" : "y"; }
 
 bool Gauge::honest() const {
     return std::abs(line.length_pt() - length_pt) < 1e-9;
+}
+
+double Diagonal::length_pt() const {
+    return std::hypot(x1 - x0, y1 - y0);
 }
 
 double Segment::length_pt() const {
@@ -53,19 +58,19 @@ CalibrationSpec calibration_spec_for(const Paper& paper, const Press& press,
 
 namespace {
 
-TickRank rank_for(int index, int per_quarter) {
-    if (index == 0) return TickRank::Inch;
-    if (per_quarter > 0 && index % per_quarter == 0) return TickRank::Quarter;
-    return TickRank::Sixteenth;
+TickRank rank_for(int index, int per_five) {
+    if (index == 0) return TickRank::Zero;
+    if (per_five > 0 && index % per_five == 0) return TickRank::Five;
+    return TickRank::Mm;
 }
 
 double length_for(TickRank r, const CalibrationSpec& s) {
     switch (r) {
-        case TickRank::Inch:      return s.len_inch_pt;
-        case TickRank::Quarter:   return s.len_quarter_pt;
-        case TickRank::Sixteenth: return s.len_sixteenth_pt;
+        case TickRank::Zero: return s.len_zero_pt;
+        case TickRank::Five: return s.len_five_pt;
+        case TickRank::Mm:   return s.len_mm_pt;
     }
-    return s.len_sixteenth_pt;
+    return s.len_mm_pt;
 }
 
 // One short ruler, set near the crosshair. (ox,oy) is its ZERO: on the sheet's
@@ -88,12 +93,12 @@ Comb build_comb(Axis axis, const CalibrationSpec& s, double ox, double oy) {
     // A quarter inch is four sixteenths only because the pitch says so. Derive
     // it rather than writing 4, so changing the pitch cannot leave the ranks
     // describing divisions the ticks no longer fall on.
-    const int per_quarter =
-        static_cast<int>(std::lround(inches(0.25) / s.tick_pitch_pt));
+    const int per_five =
+        static_cast<int>(std::lround(mm(5.0) / s.tick_pitch_pt));
 
     for (int i = -s.ticks_each_side; i <= s.ticks_each_side; ++i) {
         Tick t;
-        t.rank      = rank_for(i, per_quarter);
+        t.rank      = rank_for(i, per_five);
         t.index     = i;
         t.offset_pt = i * s.tick_pitch_pt;
 
@@ -110,9 +115,9 @@ Comb build_comb(Axis axis, const CalibrationSpec& s, double ox, double oy) {
     return c;
 }
 
-std::string fmt_inches(double pt) {
+std::string fmt_mm(double pt) {
     char buf[32];
-    std::snprintf(buf, sizeof buf, "%.3f", pt / kPtPerInch);
+    std::snprintf(buf, sizeof buf, "%.0f", pt / kPtPerMm);
     return buf;
 }
 
@@ -133,6 +138,11 @@ std::vector<Segment> CalibrationDrawing::all_segments() const {
         out.push_back(g.line);
         out.push_back(g.cap0);
         out.push_back(g.cap1);
+    }
+    for (const auto& p : diagonal.pieces) out.push_back(p);
+    if (diagonal.present()) {
+        out.push_back(diagonal.cap0);
+        out.push_back(diagonal.cap1);
     }
     return out;
 }
@@ -173,6 +183,74 @@ Gauge build_gauge(Axis axis, const CalibrationSpec& s, double cx, double cy) {
     }
     return g;
 }
+
+// Where along A->B (as a distance from A) the segment g crosses it, if it does.
+bool crossing_at(double ax, double ay, double bx, double by, const Segment& g,
+                 double& t_pt) {
+    const double rx = bx - ax, ry = by - ay;
+    const double sx = g.x1 - g.x0, sy = g.y1 - g.y0;
+    const double den = rx * sy - ry * sx;
+    if (std::abs(den) < 1e-12) return false;   // parallel: never crosses
+    const double qx = g.x0 - ax, qy = g.y0 - ay;
+    const double t = (qx * sy - qy * sx) / den;   // along A->B, 0..1
+    const double u = (qx * ry - qy * rx) / den;   // along g, 0..1
+    if (t < 0.0 || t > 1.0 || u < 0.0 || u > 1.0) return false;
+    t_pt = t * std::hypot(rx, ry);
+    return true;
+}
+
+// The front's scale diagonal, broken wherever it would cross `marks`.
+Diagonal build_diagonal(const CalibrationSpec& s, double cx, double cy,
+                        double target_clear_pt,
+                        const std::vector<Segment>& marks) {
+    Diagonal dg;
+    dg.true_mm = diagonal_true_mm(s.sheet_w_pt, s.sheet_h_pt);
+    if (dg.true_mm <= 0) return dg;
+
+    // Upper-left to lower-right, along the diagonal of the 10 mm inset box,
+    // centred on the sheet. Paper space, y up.
+    const double m  = mm(10.0);
+    const double iw = s.sheet_w_pt - 2.0 * m, ih = s.sheet_h_pt - 2.0 * m;
+    const double n  = std::hypot(iw, ih);
+    const double ux = iw / n, uy = -ih / n;
+    const double L  = mm(dg.true_mm), half = L / 2.0;
+    dg.x0 = cx - ux * half;  dg.y0 = cy - uy * half;
+    dg.x1 = cx + ux * half;  dg.y1 = cy + uy * half;
+
+    // End ticks across the line, the gauges' cap length.
+    const double px = -uy, py = ux, c = s.gauge_cap_pt / 2.0;
+    dg.cap0 = {dg.x0 - px * c, dg.y0 - py * c, dg.x0 + px * c, dg.y0 + py * c, s.mark_pt};
+    dg.cap1 = {dg.x1 - px * c, dg.y1 - py * c, dg.x1 + px * c, dg.y1 + py * c, s.mark_pt};
+
+    // Gaps: the centre target, then every mark the line crosses.
+    const double gap = 6.0;
+    // A plain struct, not std::pair: sorting pairs of doubles makes GCC on
+    // aarch64 print a -Wpsabi note about pair's pre-10.1 calling convention.
+    // Harmless, but chatter in Scott's build is noise that hides real warnings.
+    struct Gap { double a, b; };
+    std::vector<Gap> gaps{{half - target_clear_pt, half + target_clear_pt}};
+    for (const auto& g : marks) {
+        double t = 0.0;
+        if (crossing_at(dg.x0, dg.y0, dg.x1, dg.y1, g, t))
+            gaps.push_back({t - gap, t + gap});
+    }
+    std::sort(gaps.begin(), gaps.end(),
+              [](const Gap& x, const Gap& y) { return x.a < y.a; });
+
+    double from = 0.0;
+    auto emit = [&](double a, double b) {
+        if (b - a < 1.0) return;   // a sliver is not a guide
+        dg.pieces.push_back({dg.x0 + ux * a, dg.y0 + uy * a,
+                             dg.x0 + ux * b, dg.y0 + uy * b, s.fine_pt});
+    };
+    for (const auto& [a, b] : gaps) {   // Gap's fields, in order
+        if (a > from) emit(from, std::min(a, L));
+        from = std::max(from, b);
+    }
+    if (from < L) emit(from, L);
+    return dg;
+}
+
 }  // namespace
 
 CalibrationDrawing build_calibration_sheet(const CalibrationSpec& s,
@@ -257,6 +335,14 @@ CalibrationDrawing build_calibration_sheet(const CalibrationSpec& s,
         }
     }
 
+    // ── s009: the scale diagonal, front only ────────────────────────────────
+    // Built AFTER the mirror and from the finished marks, so its gaps are cut
+    // where the marks actually are rather than where they were meant to be.
+    if (side == SheetSide::Front)
+        d.diagonal = build_diagonal(s, d.fold_x_pt, d.centre_y_pt,
+                                    s.crosshair_arm_pt() + 6.0,
+                                    d.all_segments());
+
     // ── The text column ─────────────────────────────────────────────────────
     // Reserved clear of the fold, in the lower-left quadrant, well outside every
     // comb's band. The core cannot measure a string (no font down here), so it
@@ -286,30 +372,30 @@ CalibrationDrawing build_calibration_sheet(const CalibrationSpec& s,
     const std::string cart  = s.cartridge.empty()  ? "cartridge not recorded" : s.cartridge;
     const std::string when  = s.printed_on.empty() ? "date not recorded"      : s.printed_on;
 
-    const std::string span = fmt_inches(s.ruler_half_span_pt());
+    const std::string span = fmt_mm(s.ruler_half_span_pt());
 
     const std::vector<std::string> front_lines = {
         "Print into a WARM engine -- a cold machine records a state the",
         "book will not be printed in.",
         "",
-        "CHECK THE TWO GAUGES WITH A RULE FIRST. If they do not",
-        "measure what they say, the print was scaled and nothing",
-        "else on this sheet is a reading.",
+        "MEASURE THE LONG DIAGONAL FIRST, end tick to end tick, to the",
+        "nearest half mm, and enter it in Quire. The gauges are a second",
+        "look: if they do not measure true, the print was scaled.",
         "",
         "Fold in half across the WIDTH: the crease should land on the",
-        "vertical line. Where it crosses the scale below the crosshair",
-        "is dx.",
+        "vertical line. Read where it crosses the scale below the",
+        "crosshair -- that is left/right.",
         "",
-        "Fold in half across the HEIGHT for dy, against the scale to",
-        "the right of the crosshair.",
+        "Fold in half across the HEIGHT and read the scale to the right",
+        "of the crosshair -- that is up/down.",
         "",
-        "Ticks are 1/16 in and the long tick is zero; the scale runs",
-        span + " in each way. Both scales are at the centre because this",
-        "press has no cocking adjustment -- skew is worth neither",
-        "measuring nor separating from offset.",
+        "Ticks every mm, longer every 5; the long tick is zero, and the",
+        "scale runs " + span + " mm each way. Both scales sit at the",
+        "centre because this press has no cocking adjustment.",
         "",
-        "Held so this reads upright, a positive dx moves the back",
-        "artwork toward the RIGHT edge.",
+        "In Quire, jog each side's image toward the crease with the",
+        "arrows, a tenth of a millimetre a click, and print the corrected",
+        "sheet to look again -- as a pressman jogs the rollers.",
     };
 
     const std::vector<std::string> back_lines = {
@@ -342,9 +428,12 @@ CalibrationDrawing build_calibration_sheet(const CalibrationSpec& s,
     y = inches(0.75) + (static_cast<int>(lines.size()) - 1) * lead;
 
     d.text.push_back({left, y + 30.0, 11.0,
-                      std::string("QUIRE - REGISTRATION CHECK - ") +
+                      std::string(s.is_check() ? "QUIRE - SCALE CHECK, CORRECTED - "
+                                               : "QUIRE - REGISTRATION CHECK - ") +
                       (side == SheetSide::Front ? "FRONT" : "BACK")});
-    d.text.push_back({left, y + 16.0, 7.5, press + "  |  " + cart + "  |  " + when});
+    d.text.push_back({left, y + 16.0, 7.5,
+                      press + "  |  " + cart + "  |  " + when +
+                      (s.is_check() ? "  |  scale applied " + s.check_ratio : "")});
     for (const auto& l : lines) {
         if (!l.empty()) d.text.push_back({left, y, 8.0, l, true});
         y -= lead;
@@ -359,7 +448,7 @@ CalibrationDrawing build_calibration_sheet(const CalibrationSpec& s,
     // be read as decoration; the sentence is what makes a wrong measurement
     // mean something.
     for (const auto& g : d.gauges) {
-        const std::string len = fmt_inches(g.length_pt) + " in";
+        const std::string len = fmt_mm(g.length_pt) + " mm";
         const double lx = std::min(g.line.x0, g.line.x1);
         const double ly = std::min(g.line.y0, g.line.y1);
         // SHORT. These sit outside the fitted column, so nothing shrinks them
@@ -370,8 +459,27 @@ CalibrationDrawing build_calibration_sheet(const CalibrationSpec& s,
         if (g.axis == Axis::X)
             d.text.push_back({lx, ly + 7.0, 7.0, len + " across", false});
         else
-            d.text.push_back({std::max(g.line.x0, g.line.x1) + 7.0, ly + 7.0, 7.0,
+            // s009: at the TOP end. At the bottom end it sat exactly where the
+            // front's scale diagonal passes, and a line through a caption
+            // makes both unreadable.
+            d.text.push_back({std::max(g.line.x0, g.line.x1) + 7.0,
+                              std::max(g.line.y0, g.line.y1) - 7.0 - 7.0, 7.0,
                               len + " down", false});
+    }
+
+    // The diagonal's label, beside its upper-left end and above the line. It
+    // says the true length and what to do with it; the reading itself goes
+    // into Quire, not onto the sheet.
+    if (d.diagonal.present()) {
+        char buf[96];
+        if (s.is_check())
+            std::snprintf(buf, sizeof buf,
+                          "%d mm \u2014 CORRECTED: should read %d.0. Compare, do not record.",
+                          d.diagonal.true_mm, d.diagonal.true_mm);
+        else
+            std::snprintf(buf, sizeof buf,
+                          "%d mm \u2014 measure between the end ticks", d.diagonal.true_mm);
+        d.text.push_back({d.diagonal.x0 + 6.0, d.diagonal.y0 + 10.0, 7.0, buf, false});
     }
 
     return d;

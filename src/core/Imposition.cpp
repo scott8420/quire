@@ -23,6 +23,11 @@ Matrix2D Matrix2D::half_turn(double cx, double cy) {
     return Matrix2D{-1.0, 0.0, 0.0, -1.0, 2.0 * cx, 2.0 * cy};
 }
 
+Matrix2D Matrix2D::scale_about(double s, double cx, double cy) {
+    // x' = s x + (1 - s) cx: the centre maps to itself.
+    return Matrix2D{s, 0.0, 0.0, s, (1.0 - s) * cx, (1.0 - s) * cy};
+}
+
 bool Matrix2D::is_identity() const {
     return a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0 && e == 0.0 && f == 0.0;
 }
@@ -190,6 +195,16 @@ ImposedBook impose(const SignaturePlan& plan, const Paper& paper,
                                          book.sheet_height_pt / 2.0)
                    : Matrix2D{};
 
+    // s009: the press's measured scale, about the sheet centre, on EVERY side.
+    // An unmeasured ratio is 1:1 and leaves the matrix the identity, so a press
+    // nobody has measured exports exactly what it exported before.
+    const double scale = press.scale.factor();
+    const Matrix2D scale_m =
+        press.scale.measured()
+            ? Matrix2D::scale_about(scale, book.sheet_width_pt / 2.0,
+                                    book.sheet_height_pt / 2.0)
+            : Matrix2D{};
+
     book.min_gutter_pt = std::numeric_limits<double>::max();
 
     const int sig_count = plan.signature_count();
@@ -223,14 +238,18 @@ ImposedBook impose(const SignaturePlan& plan, const Paper& paper,
                 out.fold_x_pt           = fold_x;
                 const bool turn_this_side =
                     pre_rotate && side == SheetSide::Back;
-                out.press_matrix        = turn_this_side ? turn : Matrix2D{};
+                out.press_matrix        = (turn_this_side ? turn : Matrix2D{})
+                                              .then(scale_m);
                 out.pre_rotated         = turn_this_side;
+                out.press_scale         = scale;
 
                 int ll = 0, rl = 0;
                 fold_pages(sig.pages, k, side, ll, rl);
 
-                const double dx = (side == SheetSide::Back) ? back_dx : 0.0;
-                const double dy = (side == SheetSide::Back) ? back_dy : 0.0;
+                // s009: each side its own centring -- the front's measured
+                // shift beside the back's, both in that side's face-up view.
+                const double dx = (side == SheetSide::Back) ? back_dx : press.front_offset.dx_pt;
+                const double dy = (side == SheetSide::Back) ? back_dy : press.front_offset.dy_pt;
 
                 // Both pages slide TOWARD the fold: the left page's spine edge
                 // is on its right, so it moves +x; the right page's is on its

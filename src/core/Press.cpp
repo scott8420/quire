@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace quire::core {
 namespace {
@@ -100,6 +101,40 @@ Registration Press::registration() const {
     return classify_registration(calibration_state() == CalibrationState::Current,
                                  back_offset.magnitude_pt());
 }
+
+double ScaleRatio::factor() const {
+    return measured() ? static_cast<double>(true_mm) / measured_mm : 1.0;
+}
+
+std::string ScaleRatio::describe() const {
+    if (!measured()) return "never measured";
+    char buf[96];
+    // One decimal, and none when the reading was whole: "296", not "296.0".
+    char m[32];
+    std::snprintf(m, sizeof m, "%.1f", measured_mm);
+    std::string ms = m;
+    if (ms.size() > 2 && ms.compare(ms.size() - 2, 2, ".0") == 0) ms.resize(ms.size() - 2);
+    std::snprintf(buf, sizeof buf, "%d : %s \u2014 prints at %.1f%%",
+                  true_mm, ms.c_str(), percent());
+    return buf;
+}
+
+int diagonal_true_mm(double sheet_w_pt, double sheet_h_pt) {
+    const double margin = mm(10.0);
+    const double w = sheet_w_pt - 2.0 * margin, h = sheet_h_pt - 2.0 * margin;
+    if (w <= 0.0 || h <= 0.0) return 0;
+    // Round DOWN to a whole 10 mm: a line that does not fit is not a line, and
+    // a round number is one Scott can check the division against by hand.
+    const double d_mm = std::hypot(w, h) / kPtPerMm;
+    const int fits = static_cast<int>(std::floor(d_mm / 10.0 + 1e-9)) * 10;
+    return std::min(fits, kRuleReachMm);   // one placement of the rule
+}
+
+DuplexOffset offset_from_landed(double landed_x_mm, double landed_y_mm) {
+    return DuplexOffset{-mm(landed_x_mm), -mm(landed_y_mm)};
+}
+
+double landed_from_offset_mm(double offset_pt) { return -offset_pt / kPtPerMm; }
 
 bool Press::accepts(const Paper& p) const {
     const double w = p.width_pt, h = p.height_pt;

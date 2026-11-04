@@ -63,6 +63,7 @@ add_library(quire_core STATIC
     # and the short gathering goes where the binder puts it.
     src/core/Paper.cpp
     src/core/Press.cpp
+    src/core/PrintOptions.cpp   # s009 3c: what the print dialog is preset to, as data
     # s006 -- the persistence pump for the two remembered things. Encode and
     # decode adjacent in one file so a write can't skew from its read; the
     # caller resolves the path, so the core still doesn't know what XDG is. The
@@ -181,6 +182,7 @@ add_executable(quire
     src/Shell_helpers.cpp
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
+    src/StockEditor.cpp
     # s003 -- the first surfaces with a visual channel (req 1, 2). PdfDoc is the
     # ONLY translation unit in the project that includes <poppler.h>; PageView
     # and ThumbStrip go through it and know nothing of poppler.

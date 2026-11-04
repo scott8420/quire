@@ -3,6 +3,7 @@
 #include "json.hpp"
 
 #include <filesystem>
+#include <cmath>
 #include <fstream>
 
 namespace fs = std::filesystem;
@@ -153,6 +154,13 @@ json press_to_json(const Press& p) {
         {"calibrated_cartridge", p.calibrated_cartridge},
         {"notes",                p.notes},
         {"history",              hist},
+        // s009: the scale as the two lengths it was read from, never as a
+        // percentage. 0 / 0 is "never measured" and round-trips as such.
+        {"scale_true_mm",        p.scale.true_mm},
+        {"scale_measured_mm",    p.scale.measured_mm},
+        {"cups_queue",           p.queue},   // s009 3c; "" = system default
+        {"front_dx_pt",          p.front_offset.dx_pt},   // s009: centring, per side
+        {"front_dy_pt",          p.front_offset.dy_pt},
     };
 }
 
@@ -171,6 +179,23 @@ Press press_from_json(const json& j) {
     p.cartridge            = str(j, "cartridge");
     p.calibrated_cartridge = str(j, "calibrated_cartridge");
     p.notes                = str(j, "notes");
+    // s009. Absent in every file written before it, which reads as never
+    // measured -- the right answer for a press nobody has measured. The true
+    // length is whole (it is drawn in whole 10 mm); the reading is to a tenth
+    // at most. Anything else is a corrupt field, not a reading.
+    {
+        const double t = num(j, "scale_true_mm");
+        const double m = num(j, "scale_measured_mm");
+        const bool whole_t = t == std::floor(t);
+        const bool tenths  = std::abs(m * 10.0 - std::round(m * 10.0)) < 1e-6;
+        if (t > 0.0 && m > 0.0 && whole_t && tenths) {
+            p.scale.true_mm     = static_cast<int>(t);
+            p.scale.measured_mm = std::round(m * 10.0) / 10.0;
+        }
+    }
+    p.queue = str(j, "cups_queue");
+    p.front_offset.dx_pt = num(j, "front_dx_pt");   // absent before s009: no shift
+    p.front_offset.dy_pt = num(j, "front_dy_pt");
     auto it = j.find("history");
     if (it != j.end() && it->is_array())
         for (const auto& e : *it)

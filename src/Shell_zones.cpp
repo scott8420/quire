@@ -9,6 +9,10 @@
 #include <gtkmm/paned.h>
 #include <gtkmm/separator.h>
 #include <gtkmm/expander.h>
+#include <gtkmm/grid.h>
+#include <gtkmm/image.h>
+#include <gtkmm/scrolledwindow.h>
+#include <gtkmm/button.h>
 
 #include "PageView.hpp"
 #include "ThumbStrip.hpp"
@@ -21,6 +25,19 @@
 // and header, the sidebar+stack body, the pattern pages, and the menu model.
 
 namespace quire {
+
+namespace {
+// An ICON BY NAME from the theme (or the app's gresource). NOT
+// Gtk::Image(std::string): that constructor loads a FILE of that name, so
+// every icon built that way drew a broken-image placeholder -- the empty
+// page's logo, the calibration button's printer, and the centring arrows
+// (Scott, s009: "there is no arrows in the buttons").
+Gtk::Image* themed_icon(const char* name) {
+    auto* img = Gtk::make_managed<Gtk::Image>();
+    img->set_from_icon_name(name);
+    return img;
+}
+}  // namespace
 
 void Shell::build_shell() {  // zone: window + sidebar + stack
     set_title("Quire");
@@ -55,6 +72,7 @@ void Shell::build_shell() {  // zone: window + sidebar + stack
     toggle->add_css_class("linked");
     toggle->append(m_mode_sheet);
     toggle->append(m_mode_read);
+    m_mode_box = toggle;   // s009 3b: shown only while the viewer shows spreads
     header->set_title_widget(*toggle);
     set_titlebar(*header);
 
@@ -190,12 +208,12 @@ void Shell::build_imposed_page() {  // zone: the imposed sheets (req 3)
     // which paper it is reporting about.
     // s009: both now live in the Paper & Press section of the sidebar.
     std::vector<Glib::ustring> stock_names;
-    for (const auto& p : core::paper_stock()) stock_names.push_back(p.name);
+    for (const auto& p : m_papers) stock_names.push_back(p.name);   // s009: the live library
     m_stock_drop.set_model(Gtk::StringList::create(stock_names));
     m_stock_drop.set_selected(0);
 
     std::vector<Glib::ustring> press_names;
-    for (const auto& p : core::press_profiles()) press_names.push_back(p.name);
+    for (const auto& p : m_presses) press_names.push_back(p.name);   // s009 chunk 3: the live library
     m_press_drop.set_model(Gtk::StringList::create(press_names));
     m_press_drop.set_selected(0);
 
@@ -205,7 +223,7 @@ void Shell::build_imposed_page() {  // zone: the imposed sheets (req 3)
     // instrument depend on the thing it is supposed to be checked before.
     {   // s009: labelled, not icon-only -- the bare icon was not findable.
         auto* cal_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-        cal_box->append(*Gtk::make_managed<Gtk::Image>(Glib::ustring("document-print-symbolic")));
+        cal_box->append(*themed_icon("document-print-symbolic"));
         cal_box->append(*Gtk::make_managed<Gtk::Label>("Save calibration sheet\u2026"));
         m_cal_button.set_child(*cal_box);
     }
@@ -313,7 +331,7 @@ void Shell::build_empty_page() {  // zone: what the window shows with no book
     m_empty_page.set_spacing(16);
     m_empty_page.set_size_request(420, -1);
 
-    auto* logo = Gtk::make_managed<Gtk::Image>(Glib::ustring("quire-logo-symbolic"));
+    auto* logo = themed_icon("quire-logo-symbolic");
     logo->set_pixel_size(96);
     logo->add_css_class("dim-label");
 
@@ -374,82 +392,357 @@ Gtk::Box* section_body() {
     return box;
 }
 
-Gtk::Label* field_label(const char* text) {
-    auto* l = Gtk::make_managed<Gtk::Label>(text);
+}  // namespace
+
+// ── s009 chunk 3b: the viewer's section pages ───────────────────────────────
+//
+// Every input the sidebar used to hold, moved to a page of its own. A page is a
+// titled column in a scroller, so a long stock note or the full preflight report
+// never pushes anything off the window.
+namespace {
+Gtk::Box* section_page(Gtk::Stack& stack, const char* name, int step,
+                       const char* title, const char* intro) {
+    auto* col = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 12);
+    col->set_margin(32);
+    col->set_size_request(520, -1);
+    col->set_halign(Gtk::Align::CENTER);
+
+    auto* head = Gtk::make_managed<Gtk::Label>();
+    head->set_markup("<span size='x-large'><b>" + std::to_string(step) + "  " +
+                     Glib::Markup::escape_text(title).raw() + "</b></span>");
+    head->set_xalign(0.0f);
+    col->append(*head);
+    if (intro && *intro) {
+        auto* l = Gtk::make_managed<Gtk::Label>(intro);
+        l->set_wrap(true);
+        l->set_xalign(0.0f);
+        l->set_max_width_chars(64);
+        l->add_css_class("dim-label");
+        col->append(*l);
+    }
+
+    auto* scroll = Gtk::make_managed<Gtk::ScrolledWindow>();
+    scroll->set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    scroll->set_child(*col);
+    stack.add(*scroll, name);
+    return col;
+}
+
+Gtk::Label* page_field(const char* text) {
+    auto* l = Gtk::make_managed<Gtk::Label>();
+    l->set_markup("<b>" + Glib::Markup::escape_text(text).raw() + "</b>");
     l->set_xalign(0.0f);
-    l->add_css_class("dim-label");
+    l->set_margin_top(8);
     return l;
+}
+
+void prose(Gtk::Label& l) {
+    l.set_wrap(true);
+    l.set_xalign(0.0f);
+    l.set_max_width_chars(64);
+    l.set_ellipsize(Pango::EllipsizeMode::NONE);
+    l.set_hexpand(false);
+}
+
+Gtk::Button* verb(const char* label, const char* action) {
+    auto* b = Gtk::make_managed<Gtk::Button>(label);
+    b->set_action_name(action);
+    return b;
 }
 }  // namespace
 
-void Shell::build_sidebar() {  // zone: the six process sections
-    // s009 -- the layout-program model. Each section is one step toward paper,
-    // in the order a newcomer takes them, and each says its own state. The
-    // widgets inside were built by the page zones above; this zone only
-    // decides where they stand.
+void Shell::build_section_pages() {  // zone: one viewer page per section
+    // 1 -- Book
+    {
+        auto* p = section_page(m_stack, "sec.book", 1, "Book",
+            "The manuscript, how it is bound, and the signatures it gathers into.");
+        auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        row->append(*verb("Open PDF…", "win.open-pdf"));
+        row->append(*verb("Open project…", "win.project-open"));
+        row->append(*verb("Save project", "win.project-save"));
+        p->append(*row);
+        p->append(*page_field("Manuscript"));
+        prose(m_doc_label);
+        p->append(m_doc_label);
+        p->append(*page_field("Extent and binding"));
+        p->append(m_plan_page);
+        p->append(*page_field("Project"));
+        prose(m_project_label);
+        p->append(m_project_label);
+    }
+
+    // 2 -- Paper & Press
+    {
+        auto* p = section_page(m_stack, "sec.paper", 2, "Paper & Press",
+            "What the book prints on, and the printer it prints with.");
+        p->append(*page_field("Paper stock"));
+        m_stock_drop.set_hexpand(true);
+        p->append(m_stock_drop);
+        prose(m_stock_detail);
+        p->append(m_stock_detail);
+        auto* stock_btns = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+        m_stock_measure.set_label("Measure a ream…");
+        m_stock_measure.set_tooltip_text("Enter a ream's stack height to set this stock's thickness");
+        m_stock_measure.signal_clicked().connect([this]() { on_stock_edit(true); });
+        m_stock_edit.set_label("Edit stocks…");
+        m_stock_edit.set_tooltip_text("Add, change or remove paper stocks");
+        m_stock_edit.signal_clicked().connect([this]() { on_stock_edit(false); });
+        stock_btns->append(m_stock_measure);
+        stock_btns->append(m_stock_edit);
+        p->append(*stock_btns);
+        p->append(*page_field("Printer"));
+        m_press_drop.set_hexpand(true);
+        p->append(m_press_drop);
+        prose(m_press_detail);
+        p->append(m_press_detail);
+    }
+
+    // 3 -- Calibrate. s009, Scott's layout: two sheets, each with its print
+    // button beside its own fields, and every reading as EXPECTED against
+    // ACTUAL. The uncorrected sheet measures the printer and records; the
+    // corrected sheet carries those corrections and only compares.
+    {
+        auto* p = section_page(m_stack, "sec.cal", 3, "Calibrate the printer",
+            "Once per printer and cartridge, and again when the weather turns. "
+            "Print the uncorrected sheet and record what it measures; then print "
+            "the corrected sheet and check that it measures true.");
+
+        auto sub = [](const char* t) {
+            auto* l = Gtk::make_managed<Gtk::Label>();
+            l->set_markup(std::string("<span size='large'><b>") + t + "</b></span>");
+            l->set_xalign(0.0f);
+            l->set_margin_top(16);
+            return l;
+        };
+        auto note = [](const char* t) {
+            auto* l = Gtk::make_managed<Gtk::Label>(t);
+            prose(*l);
+            l->add_css_class("dim-label");
+            return l;
+        };
+        auto lab = [](const char* t) {
+            auto* l = Gtk::make_managed<Gtk::Label>(t);
+            l->set_xalign(0.0f);
+            return l;
+        };
+        auto spin = [](widgets::SpinButton& s, double v, double lo = 0.0) {
+            s.set_adjustment(Gtk::Adjustment::create(v, lo, 2000.0, 0.5, 1.0));
+            s.set_digits(1);             // a rule reads to half a millimetre
+            s.set_numeric(true);
+            s.set_width_chars(6);
+        };
+        auto expected = [](Gtk::Label*& slot) {
+            slot = Gtk::make_managed<Gtk::Label>();
+            slot->set_xalign(1.0f);
+            return slot;
+        };
+        // One expected/actual table: rows of (what, expected, actual spin).
+        auto table = [&](std::initializer_list<std::tuple<const char*, Gtk::Label**,
+                                                          widgets::SpinButton*>> rows) {
+            auto* g = Gtk::make_managed<Gtk::Grid>();
+            g->set_row_spacing(6);
+            g->set_column_spacing(12);
+            auto* h1 = lab("Expected"); h1->add_css_class("dim-label"); h1->set_xalign(1.0f);
+            auto* h2 = lab("Actual");   h2->add_css_class("dim-label");
+            g->attach(*h1, 1, 0);
+            g->attach(*h2, 2, 0);
+            int r = 1;
+            for (const auto& [what, exp, act] : rows) {
+                g->attach(*lab(what), 0, r);
+                g->attach(*expected(*exp), 1, r);
+                g->attach(*act, 2, r);
+                g->attach(*lab("mm"), 3, r);
+                ++r;
+            }
+            return g;
+        };
+
+        // ── A. The uncorrected sheet: measures the printer ──────────────────
+        p->append(*sub("A  Uncorrected sheet — measures the printer"));
+        auto* prow = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        m_cal_print.set_label("Print calibration sheet…");
+        m_cal_print.add_css_class("suggested-action");
+        m_cal_print.set_tooltip_text("Opens the system print dialog, already set to "
+                                     "both sides, short-edge flip, landscape, 100%");
+        m_cal_print.signal_clicked().connect([this]() { on_cal_print(false); });
+        prow->append(m_cal_print);
+        m_cal_button.set_tooltip_text("Save the uncorrected sheet as a PDF instead");
+        prow->append(m_cal_button);
+        p->append(*prow);
+        prose(m_cal_print_status);
+        m_cal_print_status.add_css_class("dim-label");
+        p->append(m_cal_print_status);
+
+        p->append(*page_field("Back side"));
+        prose(m_cal_turn_label);
+        p->append(m_cal_turn_label);
+        auto* trow = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        m_turn_upright.set_label("Both sides heads-up");
+        m_turn_upright.signal_clicked().connect([this]() { on_record_turn(false); });
+        m_turn_turned.set_label("Back is upside down");
+        m_turn_turned.set_tooltip_text("Quire will turn every back side half round to cancel it");
+        m_turn_turned.signal_clicked().connect([this]() { on_record_turn(true); });
+        trow->append(m_turn_upright);
+        trow->append(m_turn_turned);
+        p->append(*trow);
+
+        p->append(*page_field("Scale"));
+        p->append(*note("The long diagonal on the front, end tick to end tick."));
+        spin(m_scale_spin, 300.0);
+        p->append(*table({{"Diagonal", &m_exp_scale_a, &m_scale_spin}}));
+        auto* srow = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        m_scale_record.set_label("Record scale");
+        m_scale_record.signal_clicked().connect([this]() { on_record_scale(false); });
+        m_scale_forget.set_label("Forget");
+        m_scale_forget.set_tooltip_text("Back to never measured: export at 1:1");
+        m_scale_forget.signal_clicked().connect([this]() { on_record_scale(true); });
+        srow->append(m_scale_record);
+        srow->append(m_scale_forget);
+        p->append(*srow);
+        prose(m_cal_scale_label);
+        p->append(m_cal_scale_label);
+
+        // Centring by JOGGING (Scott, s009): the way a pressman nudges the
+        // rollers -- look at the sheet, move the image toward where it belongs,
+        // print, look again. Each arrow moves THAT side's artwork half a
+        // millimetre in the arrow's direction, saved at once. No sign to
+        // reason about: the arrow is the direction you want it to go.
+        p->append(*page_field("Centring"));
+        p->append(*note("Fold the sheet through the paper's centre and look at the "
+                        "millimetre scale at the crosshair. Move each side's image "
+                        "toward the crease, a tenth of a millimetre a click, then print the "
+                        "corrected sheet and look again."));
+        {
+            auto* g = Gtk::make_managed<Gtk::Grid>();
+            g->set_row_spacing(6);
+            g->set_column_spacing(6);
+            // Scott: the buttons SAY the move -- "move image left" -- in words
+            // beside the arrow, not a report of where it went.
+            auto arrow = [this](const char* icon, const char* tip, int side,
+                                double dx, double dy) {
+                auto* b = Gtk::make_managed<Gtk::Button>();
+                auto* box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 4);
+                box->append(*themed_icon(icon));
+                box->append(*Gtk::make_managed<Gtk::Label>(tip));
+                b->set_child(*box);
+                b->set_tooltip_text("Move this side's image 0.1 mm");
+                b->signal_clicked().connect([this, side, dx, dy]() { on_jog(side, dx, dy); });
+                return b;
+            };
+            const char* names[2] = {"Front: move image", "Back: move image"};
+            for (int side = 0; side < 2; ++side) {
+                g->attach(*lab(names[side]), 0, side);
+                g->attach(*arrow("go-previous-symbolic", "Left",  side, -0.1, 0.0), 1, side);
+                g->attach(*arrow("go-next-symbolic",     "Right", side,  0.1, 0.0), 2, side);
+                g->attach(*arrow("go-up-symbolic",       "Up",    side, 0.0,  0.1), 3, side);
+                g->attach(*arrow("go-down-symbolic",     "Down",  side, 0.0, -0.1), 4, side);
+                auto* reset = Gtk::make_managed<Gtk::Button>("Centre");
+                reset->set_tooltip_text("Back to no shift on this side");
+                reset->signal_clicked().connect([this, side]() { on_jog(side, 0.0, 0.0, true); });
+                g->attach(*reset, 5, side);
+                m_jog_label[side] = Gtk::make_managed<Gtk::Label>();
+                m_jog_label[side]->set_xalign(0.0f);
+                m_jog_label[side]->set_margin_start(8);
+                g->attach(*m_jog_label[side], 6, side);
+                m_jog_row[side] = side;
+            }
+            p->append(*g);
+        }
+        prose(m_scale_true_label);   // the centring, in words
+        p->append(m_scale_true_label);
+
+        // ── B. The corrected sheet: checks the corrections ──────────────────
+        p->append(*sub("B  Corrected sheet — checks the corrections"));
+        p->append(*note("The same sheet with the recorded scale and centring applied, "
+                        "marked CORRECTED. The diagonal should read true and each side "
+                        "should sit centred on the crease. If one does not, jog it "
+                        "above and print again. Nothing here is recorded."));
+        m_cal_check.set_label("Print corrected sheet…");
+        m_cal_check.set_halign(Gtk::Align::START);
+        m_cal_check.signal_clicked().connect([this]() { on_cal_print(true); });
+        p->append(m_cal_check);
+        spin(m_check_spin, 300.0);
+        p->append(*table({{"Diagonal", &m_exp_scale_b, &m_check_spin}}));
+        m_check_compare.set_label("Compare");
+        m_check_compare.set_halign(Gtk::Align::START);
+        m_check_compare.signal_clicked().connect(sigc::mem_fun(*this, &Shell::on_check_compare));
+        p->append(m_check_compare);
+        prose(m_check_result);
+        p->append(m_check_result);
+    }
+
+    // 5 -- Preflight
+    {
+        auto* p = section_page(m_stack, "sec.pre", 5, "Preflight",
+            "What Quire has noticed about the book on these sheets. It reports; "
+            "the calls are yours.");
+        prose(m_report_label);
+        m_report_label.set_selectable(true);
+        p->append(m_report_label);
+    }
+
+    // 6 -- Print
+    {
+        auto* p = section_page(m_stack, "sec.print", 6, "Print",
+            "Today: each signature as its own PDF in the project folder.");
+        auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        row->append(*verb("Save project", "win.project-save"));
+        auto* exp = verb("Export signatures…", "win.project-export");
+        exp->add_css_class("suggested-action");
+        row->append(*exp);
+        p->append(*row);
+        prose(m_print_note);
+        m_print_note.add_css_class("dim-label");
+        p->append(m_print_note);
+    }
+}
+
+void Shell::build_sidebar() {  // zone: the navigator -- values, not inputs
+    // s009 3b. Each disclosure shows what is SET, read-only. The header and the
+    // values both open the section's page; the page is where anything changes.
     m_side_box.set_margin(10);
     m_side_box.set_spacing(4);
 
     auto add = [this](widgets::Expander& sec, int step, const char* title,
-                      Gtk::Label* chip, Gtk::Widget& body, bool open) {
-        sec.set_label_widget(*section_header(step, title, chip));
+                      Gtk::Label* chip, Gtk::Widget& body, Section target) {
+        auto* header = section_header(step, title, chip);
+        sec.set_label_widget(*header);
         sec.set_child(body);
-        sec.set_expanded(open);
+        sec.set_expanded(true);
+        // OPENING a disclosure opens its page; closing one leaves the viewer
+        // where it is. (A click on the header that also opened the page would
+        // have collapsed the very section it was showing.) The values below
+        // open the page at any time.
+        sec.property_expanded().signal_changed().connect([this, &sec, target]() {
+            if (sec.get_expanded()) show_section(target);
+        });
         sec.set_margin_top(4);
         m_side_box.append(sec);
-        auto* sep = Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL);
-        m_side_box.append(*sep);
+        m_side_box.append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL));
     };
 
-    // 1 -- Book: the manuscript, the binding, and the plan it gathers into.
-    {
-        auto* b = section_body();
-        auto* open_pdf = Gtk::make_managed<Gtk::Button>("Open PDF…");
-        open_pdf->set_action_name("win.open-pdf");
-        open_pdf->set_halign(Gtk::Align::START);
-        m_doc_label.set_wrap(true);
-        m_doc_label.set_ellipsize(Pango::EllipsizeMode::NONE);
-        m_doc_label.set_max_width_chars(40);
-        m_doc_label.set_hexpand(false);
-        b->append(*open_pdf);
-        b->append(m_doc_label);
-        b->append(m_plan_page);
-        b->append(m_project_label);
-        add(m_sec_book, 1, "Book", &m_chip_book, *b, true);
-    }
+    // A section's values: a flat button holding a label, so the whole block is
+    // one click target and reads as text, not as a control to fill in.
+    auto values = [this](widgets::Label& l, Section target) -> Gtk::Widget& {
+        l.set_wrap(true);
+        l.set_xalign(0.0f);
+        l.set_max_width_chars(36);
+        auto* b = Gtk::make_managed<Gtk::Button>();
+        b->set_has_frame(false);
+        b->set_child(l);
+        b->set_margin_start(20);
+        b->set_tooltip_text("Open this section in the viewer");
+        b->signal_clicked().connect([this, target]() { show_section(target); });
+        return *b;
+    };
 
-    // 2 -- Paper & Press: what it prints on, and on what.
-    {
-        auto* b = section_body();
-        m_stock_drop.set_hexpand(true);
-        m_press_drop.set_hexpand(true);
-        b->append(*field_label("Paper stock"));
-        b->append(m_stock_drop);
-        b->append(*field_label("Printer"));
-        b->append(m_press_drop);
-        add(m_sec_paper, 2, "Paper & Press", &m_chip_paper, *b, true);
-    }
+    add(m_sec_book,  1, "Book",                  &m_chip_book,  values(m_sum_book,  Section::Book),      Section::Book);
+    add(m_sec_paper, 2, "Paper & Press",         &m_chip_paper, values(m_sum_paper, Section::Paper),     Section::Paper);
+    add(m_sec_cal,   3, "Calibrate the printer", &m_chip_cal,   values(m_sum_cal,   Section::Calibrate), Section::Calibrate);
 
-    // 3 -- Calibrate: one sheet, once per printer. Works with no book open.
-    {
-        auto* b = section_body();
-        auto* intro = Gtk::make_managed<Gtk::Label>(
-            "One duplex sheet shows how your printer turns the paper between "
-            "sides. Save it, print it at 100% on both sides, and check the back.");
-        intro->set_wrap(true);
-        intro->set_xalign(0.0f);
-        intro->set_max_width_chars(40);
-        m_cal_button.set_halign(Gtk::Align::START);
-        m_cal_turn_label.set_wrap(true);
-        m_cal_turn_label.set_xalign(0.0f);
-        m_cal_turn_label.set_max_width_chars(40);
-        b->append(*intro);
-        b->append(m_cal_button);
-        b->append(m_cal_turn_label);
-        add(m_sec_cal, 3, "Calibrate the printer", &m_chip_cal, *b, false);
-    }
-
-    // 4 -- Signatures: the gatherings, as a list. Row 0 is the whole book.
+    // 4 -- Signatures: the list IS the navigation. Choosing a row shows the
+    // spreads; ACTIVATED rather than selected, so re-clicking the gathering
+    // already selected still brings the spreads back from a section page.
     {
         auto* b = section_body();
         m_sig_list.set_selection_mode(Gtk::SelectionMode::SINGLE);
@@ -458,35 +751,15 @@ void Shell::build_sidebar() {  // zone: the six process sections
             if (m_syncing || !row) return;
             m_sig_drop.set_selected(static_cast<guint>(row->get_index()));
         });
+        m_sig_list.signal_row_activated().connect([this](Gtk::ListBoxRow*) {
+            show_section(Section::Spreads);
+        });
         b->append(m_sig_list);
-        add(m_sec_sigs, 4, "Signatures", &m_chip_sigs, *b, true);
+        add(m_sec_sigs, 4, "Signatures", &m_chip_sigs, *b, Section::Spreads);
     }
 
-    // 5 -- Preflight: what the app has noticed about the side in view.
-    {
-        auto* b = section_body();
-        b->append(m_report_label);
-        add(m_sec_pre, 5, "Preflight", nullptr, *b, false);
-    }
-
-    // 6 -- Print: today, signatures as PDFs into the project folder.
-    {
-        auto* b = section_body();
-        auto* save = Gtk::make_managed<Gtk::Button>("Save project");
-        save->set_action_name("win.project-save");
-        save->set_halign(Gtk::Align::START);
-        auto* exp = Gtk::make_managed<Gtk::Button>("Export signatures…");
-        exp->set_action_name("win.project-export");
-        exp->set_halign(Gtk::Align::START);
-        m_print_note.set_wrap(true);
-        m_print_note.set_xalign(0.0f);
-        m_print_note.set_max_width_chars(40);
-        m_print_note.add_css_class("dim-label");
-        b->append(*save);
-        b->append(*exp);
-        b->append(m_print_note);
-        add(m_sec_print, 6, "Print", nullptr, *b, false);
-    }
+    add(m_sec_pre,   5, "Preflight", nullptr, values(m_sum_pre,   Section::Preflight), Section::Preflight);
+    add(m_sec_print, 6, "Print",     nullptr, values(m_sum_print, Section::Print),     Section::Print);
 }
 
 Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: hamburger model

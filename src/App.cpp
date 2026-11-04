@@ -48,7 +48,9 @@ void App::on_startup() {
 }
 
 void App::on_activate() {
-    ensure_shell();
+    // A plain launch: no argv. Reopen the last project if there is one.
+    // (on_open, with a file, skips this -- the file asked for wins.)
+    ensure_shell()->reopen_last_project();
     if (auto lg = log::get(log::Area::App)) lg->info("Quire activated");
 }
 

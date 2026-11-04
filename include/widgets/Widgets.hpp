@@ -5,6 +5,7 @@
 #include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
 #include <gtkmm/dropdown.h>
+#include <gtkmm/entry.h>
 #include <gtkmm/expander.h>
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
@@ -37,5 +38,6 @@ using StackSidebar   = Named<Gtk::StackSidebar>;
 // s009: the process sidebar (one Expander per step) and the view toggle.
 using Expander       = Named<Gtk::Expander>;
 using ToggleButton   = Named<Gtk::ToggleButton>;
+using Entry          = Named<Gtk::Entry>;   // s009: the stock editor's text fields
 
 }  // namespace quire::widgets

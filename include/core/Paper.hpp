@@ -106,4 +106,14 @@ double caliper_from_ream(double stack_pt, int sheets = 500);
 const std::vector<Paper>& paper_stock();
 const Paper*              find_paper(const std::string& name);  // nullptr if absent
 
+// s009 -- the stock editor's gate, in the core so the selftest can pin it.
+// Returns what is wrong with a library BEFORE it is saved, in words a person
+// can act on; empty means nothing is. It REPORTS and never corrects: a sheet
+// entered landscape is refused with the reason, not silently turned, because
+// a swapped width and height is a different sheet and only Scott knows which
+// he meant. An empty library is refused too -- it would present as "you own
+// no paper", and load_papers would hand back the seed on the next run, so a
+// delete-everything would quietly undo itself.
+std::string stock_problem(const std::vector<Paper>& library);
+
 }  // namespace quire::core

@@ -1,14 +1,19 @@
 #pragma once
+#include <functional>
 #include "widgets/Widgets.hpp"
 
 #include <gtkmm/applicationwindow.h>
 #include <gdkmm/enums.h>
 #include <giomm/menu.h>
 #include <giomm/simpleaction.h>
+#include <gtkmm/printunixdialog.h>
+#include <gtkmm/printsettings.h>
+#include <gtkmm/printjob.h>
 
 #include "PdfDoc.hpp"
 #include "core/Binding.hpp"
 #include "core/Imposition.hpp"
+#include "core/Paper.hpp"
 #include "core/Project.hpp"
 #include "core/Signature.hpp"
 
@@ -58,6 +63,7 @@ class ShortcutsDialog;
 class PageView;
 class ThumbStrip;
 class ImposedView;
+class StockEditor;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -74,6 +80,11 @@ public:
     // taking a flag, because argv carries no flag -- a directory or a
     // `project.quire` is a project, anything else is a manuscript.
     void open_path(const std::string& path);     // category: glue
+    // s009 (Scott): a plain launch reopens the last project. Only when nothing
+    // is open, only when the most recent entry IS a project folder, and only
+    // if it still exists -- a manuscript opened after the project wins, and a
+    // moved folder leaves the start page rather than an error.
+    void reopen_last_project();                  // category: glue
 
 private:
     // ── zones ──────────────────────────────────────────────────────────────
@@ -105,6 +116,10 @@ private:
     void on_signature_scope();                   // category: handler: the scope dropdown changed
     void on_imposition_inputs();                 // category: handler: stock/press changed -> re-impose
     void on_view_mode(bool reading);             // category: handler: the Sheet / Reading toggle
+    // s009 chunk 2 -- the live stock library (req 4).
+    void on_stock_edit(bool ream_first);         // category: handler: open the stock editor on the selected stock
+    void on_stock_saved(const std::vector<core::Paper>& lib, int selected);
+                                                 // category: handler: the editor's Save -> disk, dropdown, re-impose
     // Returns true when it consumed the key. Capture phase, so it sees the
     // arrows before the focused widget does -- and yields to anything being
     // typed into. See Shell_bindings.cpp for why this is not an accelerator.
@@ -133,7 +148,10 @@ private:
     void rebuild_recents_menu();                  // category: helper: repaint the submenu
     void rebuild_recents_page();                  // category: helper: repaint the live list page
     std::string recents_file() const;             // category: helper: the XDG path (UI-side resolution)
-    void open_pdf(const std::string& path);       // category: helper: load + wire every surface to it
+    // `remember` false when a PROJECT is opening its own manuscript: the
+    // project folder is what goes on the recents list, not the copy inside it.
+    void open_pdf(const std::string& path, bool remember = true);
+                                                  // category: helper: load + wire every surface to it
     // Factored out of on_project_open at s008, when the command line became a
     // second caller. The chooser's job ends at producing a folder name; what
     // happens to the folder after that is one body, in one place, so the two
@@ -165,6 +183,10 @@ private:
     void sync_main_view();                        // category: helper: empty / reading / sheet
     void sync_sidebar_status();                   // category: helper: each section's state chip
     void sync_signature_list();                   // category: helper: the sidebar list follows the scope
+    std::string presses_file() const;             // category: helper: the press library's XDG path
+    std::string papers_file() const;              // category: helper: the stock library's XDG path
+    void reload_stock_drop(const std::string& keep_name);
+                                                  // category: helper: repaint the stock dropdown from m_papers
 
     // Titlebar: brand logo (start) + hamburger (end).
     widgets::Button     m_logo_button;   // frameless brand mark; opens About
@@ -204,7 +226,99 @@ private:
     // follows it. One selection, still.
     widgets::ListBox        m_sig_list;
 
+    // ── s009 chunk 3b: navigator and viewer ─────────────────────────────────
+    // Scott: "the viewer has the ultimate say to data." The navigator SHOWS
+    // what is set, read-only, under each disclosure -- the way Signatures
+    // lists its gatherings -- and every input lives on that section's page in
+    // the viewer. Clicking a section's header or its values opens the page.
+    // One enum says which page the viewer shows; the spreads are a page too.
+    enum class Section { Book, Paper, Calibrate, Preflight, Print, Spreads };
+    Section                 m_section = Section::Spreads;
+    widgets::Label          m_sum_book, m_sum_paper, m_sum_cal, m_sum_pre, m_sum_print;
+    widgets::Label          m_press_detail;     // the chosen press, in words (Paper page)
+    widgets::Label          m_cal_scale_label;  // the recorded scale, in words (Calibrate page)
+    Gtk::Box*               m_mode_box = nullptr;   // the header toggle; spreads only
+
+    // ── s009 chunk 3c: the Calibrate page's working half ────────────────────
+    // Print the sheet through CUPS, then record what came off the printer.
+    // Both recordings write presses.json at once -- a measurement that only
+    // lives until the window closes is the failure the library exists to stop.
+    widgets::Button     m_cal_print;              // "Print calibration sheet…"
+    // The system print dialog, preset by Quire. Held so it outlives the click
+    // that opened it; the last settings are kept so a second print opens on
+    // the printer and options the first one used.
+    std::unique_ptr<Gtk::PrintUnixDialog> m_print_dialog;
+    Glib::RefPtr<Gtk::PrintSettings>      m_print_settings;
+    // The job in flight. Held until GTK reports back, then released on the
+    // next idle -- never inside GTK's own callback. Sent through the C API,
+    // NOT Gtk::PrintJob::send(): gtkmm's wrapper (4.10 and 4.22 alike) hands
+    // the job to the slot via Glib::wrap() without taking a reference, so the
+    // wrapper's RefPtr releases one it never owned and GTK's job is freed under
+    // it -- Scott's segfault, s009, right after "finished with status 3".
+    Glib::RefPtr<Gtk::PrintJob>           m_print_job;
+    static void print_job_done(struct _GtkPrintJob*, void* self, const struct _GError*);
+    widgets::Label      m_cal_print_status;       // job id, or CUPS's refusal
+    widgets::Button     m_turn_upright, m_turn_turned;
+    widgets::Label      m_scale_true_label;       // "The diagonal is 300 mm."
+    widgets::SpinButton m_scale_spin;             // measured, whole mm
+    widgets::Button     m_scale_record, m_scale_forget;
+    void on_cal_print(bool check);                // category: handler: the sheet, via the system dialog
+    // s009: the CHECK sheet -- the calibration sheet printed WITH the recorded
+    // scale, which should read true. Its reading goes into its own field and is
+    // compared, never recorded: recording it would compound the correction.
+    widgets::Button     m_cal_check;              // "Print check sheet…"
+    widgets::SpinButton m_check_spin;             // what the check sheet read
+    widgets::Button     m_check_compare;
+    widgets::Label      m_check_result;
+    void on_check_compare();                      // category: handler: does the correction hold?
+    // s009: centring per side -- where each side's image LANDED on the
+    // calibration sheet, face-up, in mm (right +, up +). Stored as the
+    // opposite: the offset that moves it back to centre.
+    widgets::SpinButton m_cen_fx, m_cen_fy, m_cen_bx, m_cen_by;
+    // s009 (Scott): EXPECTED against ACTUAL. Centring is read as a distance:
+    // the paper's left edge to the vertical centre line, the top edge to the
+    // horizontal one -- so no sign to get backwards. The corrected sheet has
+    // its own actuals, compared and never recorded.
+    widgets::SpinButton m_chk_fx, m_chk_fy, m_chk_bx, m_chk_by;
+    Gtk::Label* m_exp_scale_a = nullptr;
+    Gtk::Label* m_exp_scale_b = nullptr;
+    Gtk::Label* m_exp_x[4] = {};   // A front, A back, B front, B back
+    Gtk::Label* m_exp_y[4] = {};
+    widgets::Button     m_cen_record;
+    std::string         m_cen_shown_for;          // the press values the spins were filled from
+    std::string         m_chk_shown_for;          // the stock the check actuals were reset for
+    void on_record_centring();                    // category: handler: the four readings, persisted
+    // s009: centring by jogging -- each arrow moves that side's artwork
+    // 0.5 mm the way it points, persisted at once; reset zeroes the side.
+    Gtk::Label* m_jog_label[2] = {};
+    int         m_jog_row[2]   = {};
+    void on_jog(int side, double dx_mm, double dy_mm, bool reset = false);
+                                                  // category: handler: nudge one side, persisted
+    void on_record_turn(bool turned);             // category: handler: what the back side did
+    void on_record_scale(bool forget);            // category: handler: the diagonal reading
+    // Edit the selected press, write presses.json, re-impose. Disk first: on a
+    // failed write nothing in memory changes.
+    bool change_press(const std::function<void(core::Press&)>& edit, const char* what);
+                                                  // category: helper: one press edit, persisted
+
+    void show_section(Section);                   // category: helper: point the viewer at a page
+    void sync_navigator_values();                 // category: helper: the navigator's read-only values
+    void build_section_pages();                   // category: zone: one viewer page per section
+
     widgets::Box            m_empty_page;    // vertical: no book open
+
+    // ── s009 chunk 2: the live stock library (req 4) ────────────────────────
+    // THE library from here on. core::paper_stock() is only the first-run seed
+    // that core::load_papers falls back to; nothing in the Shell reads it.
+    std::vector<core::Paper> m_papers;
+    std::string              m_papers_file;
+    // s009 chunk 3: the press library, the same way. core::press_profiles()
+    // is the first-run seed only.
+    std::vector<core::Press> m_presses;
+    std::string              m_presses_file;
+    widgets::Label           m_stock_detail;   // the chosen stock, in words
+    widgets::Button          m_stock_measure;  // "Measure a ream…"
+    widgets::Button          m_stock_edit;     // "Edit stocks…"
 
     // The recents "live page": a label + a scrolling list rebuilt on change.
     widgets::Box            m_recents_page;   // vertical
@@ -300,7 +414,8 @@ private:
 
     // The About window: a hide-on-close singleton, built lazily on first open.
     std::unique_ptr<AboutWindow>    m_about;
-    std::unique_ptr<ShortcutsDialog> m_shortcuts;   // shortcut registry's GTK consumer (same lifetime stone)
+    std::unique_ptr<ShortcutsDialog> m_shortcuts;
+    std::unique_ptr<StockEditor>     m_stock_editor;   // s009: same singleton shape   // shortcut registry's GTK consumer (same lifetime stone)
 };
 
 }  // namespace quire

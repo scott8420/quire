@@ -18,6 +18,7 @@
 #include "core/Paper.hpp"
 #include "core/PlanSolver.hpp"
 #include "core/Press.hpp"
+#include "core/PrintOptions.hpp"
 #include "core/Profiles.hpp"
 #include "core/Project.hpp"
 #include "core/Recents.hpp"
@@ -2174,9 +2175,9 @@ int main() {
                 }
         check("s007: no tick of one scale comes within a tick length of the "
               "other -- perpendicular rulers sharing an origin tangle at zero",
-              closest > spec.len_inch_pt,
+              closest > spec.len_zero_pt,
               std::to_string(closest) + "pt apart vs " +
-              std::to_string(spec.len_inch_pt) + "pt longest tick");
+              std::to_string(spec.len_zero_pt) + "pt longest tick");
 
         // ── 4b. The arms ARE the rulers ─────────────────────────────────────
         // Their length is the scale's half span rather than a second number
@@ -2214,31 +2215,31 @@ int main() {
               std::to_string(core::kDriftCeilingPt) + "pt ceiling");
 
         // ── 6. Pitch and hierarchy ──────────────────────────────────────────
-        // 1/16 ticks, longer at the quarter, longest at the inch. The quarter
-        // rank is DERIVED from the pitch rather than written as "every 4th", so
-        // a changed pitch cannot leave ranks naming divisions ticks miss.
+        // s009: millimetres (Scott). Ticks every mm, longer every 5, longest
+        // at zero. The five rank is DERIVED from the pitch rather than written
+        // as "every 5th", so a changed pitch cannot leave ranks naming
+        // divisions the ticks miss.
         bool hierarchy = cx != nullptr;
         if (hierarchy) {
-            hierarchy = cx->ticks.size() == 9;   // 4 each side of zero
+            hierarchy = cx->ticks.size() == 11;   // 5 each side of zero
             for (const auto& t : cx->ticks) {
                 const double expect =
-                    (t.rank == core::TickRank::Inch)    ? spec.len_inch_pt
-                  : (t.rank == core::TickRank::Quarter) ? spec.len_quarter_pt
-                                                        : spec.len_sixteenth_pt;
+                    (t.rank == core::TickRank::Zero) ? spec.len_zero_pt
+                  : (t.rank == core::TickRank::Five) ? spec.len_five_pt
+                                                     : spec.len_mm_pt;
                 if (std::abs(t.line.length_pt() - expect) > 1e-9) hierarchy = false;
-                if (std::abs(t.offset_pt - t.index * core::inches(1.0/16.0)) > 1e-9)
+                if (std::abs(t.offset_pt - t.index * core::mm(1.0)) > 1e-9)
                     hierarchy = false;
             }
             hierarchy = hierarchy &&
-                        cx->ticks.front().rank == core::TickRank::Quarter &&
-                        cx->ticks.back().rank  == core::TickRank::Quarter &&
-                        cx->ticks[4].rank      == core::TickRank::Inch &&
-                        spec.len_inch_pt > spec.len_quarter_pt &&
-                        spec.len_quarter_pt > spec.len_sixteenth_pt;
+                        cx->ticks.front().rank == core::TickRank::Five &&
+                        cx->ticks.back().rank  == core::TickRank::Five &&
+                        cx->ticks[5].rank      == core::TickRank::Zero &&
+                        spec.len_zero_pt > spec.len_five_pt &&
+                        spec.len_five_pt > spec.len_mm_pt;
         }
-        check("s007: nine ticks at 1/16 in, longest at the inch, longer at the "
-              "quarter -- and the quarter rank derived from the pitch, not "
-              "counted as every fourth",
+        check("s009: eleven ticks, one every mm, longest at zero, longer at 5 mm "
+              "-- the five rank derived from the pitch, not counted",
               hierarchy);
 
         // ── 7. Nothing but the two hairlines goes near an edge ─────────────
@@ -2338,7 +2339,7 @@ int main() {
         bool says_why = false, says_span = false;
         for (const auto& t : d.text) {
             if (t.text.find("cocking") != std::string::npos)  says_why = true;
-            if (t.text.find("0.250 in") != std::string::npos) says_span = true;
+            if (t.text.find("5 mm each way") != std::string::npos) says_span = true;   // s009: mm
             (void)0;
         }
         check("s007: the sheet prints why the scales sit at the centre and how "
@@ -2372,13 +2373,13 @@ int main() {
               "claims -- a gauge that lies certifies a scaled print",
               d.gauges.size() == 2 && gx && gy &&
               gx->honest() && gy->honest() &&
-              std::abs(gx->length_pt - core::inches(8.0)) < 1e-9 &&
-              std::abs(gy->length_pt - core::inches(5.0)) < 1e-9);
+              std::abs(gx->length_pt - core::mm(200.0)) < 1e-9 &&
+              std::abs(gy->length_pt - core::mm(120.0)) < 1e-9);
 
         // Sensitivity is proportional, so the gauge has to be long relative to
         // the fault. A 4% shrink must move the end mark by more than the finest
         // division the sheet asks anyone to read.
-        const double shrink_4pct = 0.04 * core::inches(8.0);
+        const double shrink_4pct = 0.04 * core::mm(200.0);
         check("s007: a 4% shrink displaces the across gauge's end by more than "
               "one tick, so the gauge is the more sensitive of the two readings",
               shrink_4pct > spec.tick_pitch_pt,
@@ -2434,11 +2435,13 @@ int main() {
         // Gauge captions sit outside the reserved column, so they must not vote
         // on the renderer's shrink factor -- fitting the block to a caption
         // would shrink the prose to solve a problem the prose does not have.
+        // s009: three, not two -- the front's scale diagonal carries a caption
+        // of its own, and it is exempt for the same reason.
         int out_of_column = 0;
         for (const auto& t : d.text) if (!t.in_column) ++out_of_column;
-        check("s007: the gauge captions are marked out-of-column, so no caption "
-              "can shrink the instruction block to fit itself",
-              out_of_column == 2);
+        check("s007: the gauge captions (and s009's diagonal caption) are marked "
+              "out-of-column, so no caption can shrink the instruction block",
+              out_of_column == 3 && d.diagonal.present());
 
         // Nothing may sit in the engine's unprintable border -- least of all a
         // gauge, whose whole value is that its ends are visible.
@@ -2468,11 +2471,15 @@ int main() {
         // Every mark on the back sits at the same PHYSICAL point on the sheet
         // as its twin on the front. That is what mirroring buys, and it is the
         // whole reason the two sides can be compared at all.
-        bool mirrored = f.all_segments().size() == b.all_segments().size();
+        // s009: the scale diagonal is FRONT ONLY by design (it would cross the
+        // back's instruction block) and is last in all_segments, so the marks
+        // the two sides share are the front's leading bs.size() entries.
+        const auto fs = f.all_segments();
+        const auto bs = b.all_segments();
+        bool mirrored = !b.diagonal.present() &&
+            fs.size() == bs.size() + f.diagonal.pieces.size() + 2;
         if (mirrored) {
-            const auto fs = f.all_segments();
-            const auto bs = b.all_segments();
-            for (std::size_t i = 0; i < fs.size(); ++i)
+            for (std::size_t i = 0; i < bs.size(); ++i)
                 if (std::abs(bs[i].x0 - (f.sheet_w_pt - fs[i].x0)) > 1e-9 ||
                     std::abs(bs[i].x1 - (f.sheet_w_pt - fs[i].x1)) > 1e-9 ||
                     std::abs(bs[i].y0 - fs[i].y0) > 1e-9 ||
@@ -2943,6 +2950,40 @@ int main() {
                   "has not happened yet prints upside down",
                   turn_right,
                   turn_right ? "8 sides verified" : bad_side);
+
+            // ── The scale, read off the paper (s009) ────────────────────────
+            // Same discipline as the turn: the ratio has to reach the written
+            // stream, on BOTH sides, and compose with the turn rather than
+            // replace it. Fronts a == d == +k, backs a == d == -k.
+            core::Press scaled_press = turned_press;
+            scaled_press.scale = core::ScaleRatio{320, 316};
+            const double k = 320.0 / 316.0;
+            const auto book_s = core::impose(plan32, paper, scaled_press, io);
+            xp::ExportOptions os = o;
+            os.out_dir = (tmp / "book32_scaled").string();
+            const auto rs = xp::export_signatures(book_s, os);
+            const auto sstreams = rs.ok && !rs.files.empty()
+                                      ? page_streams(rs.files[0].path)
+                                      : std::vector<std::string>{};
+            bool scale_right = sstreams.size() == 8;
+            std::string bad_scale;
+            for (std::size_t i = 0; i < sstreams.size() && scale_right; ++i) {
+                const double want = (i % 2 == 0) ? k : -k;
+                for (const auto& m : matrices_in(sstreams[i]))
+                    // 1e-5: the writer's own precision (%.5f). Across a 792pt
+                    // sheet that rounding is under 0.004pt.
+                    if (std::fabs(m[0] - want) > 1e-5 ||
+                        std::fabs(m[3] - want) > 1e-5) {
+                        scale_right = false;
+                        bad_scale = "side " + std::to_string(i) + " a=" +
+                                    std::to_string(m[0]) + ", wanted " +
+                                    std::to_string(want);
+                        break;
+                    }
+            }
+            check("s009 export: a 320 : 316 press scales EVERY side by 320/316 "
+                  "and the back still turns -- the ratio reaches the paper",
+                  scale_right, scale_right ? "8 sides verified" : bad_scale);
         }
 
         // ── A page box that does not start at the origin ─────────────────────
@@ -3758,6 +3799,362 @@ int main() {
         }
 
         std::filesystem::remove_all(tmp, fec);
+    }
+
+    // ── s009: the stock editor's gate ────────────────────────────────────────
+    {
+        const auto seed = core::paper_stock();
+        check("s009 stock: the shipped seed passes its own gate",
+              core::stock_problem(seed).empty(), core::stock_problem(seed));
+        check("s009 stock: an empty library is refused -- it would reload as "
+              "the seed and undo the delete",
+              !core::stock_problem({}).empty());
+
+        auto unnamed = seed;  unnamed[0].name.clear();
+        check("s009 stock: a stock with no name is refused",
+              !core::stock_problem(unnamed).empty());
+
+        auto twins = seed;    twins[1].name = twins[0].name;
+        check("s009 stock: two stocks with one name are refused -- the name is "
+              "what chooses",
+              !core::stock_problem(twins).empty());
+
+        auto flat = seed;     std::swap(flat[0].width_pt, flat[0].height_pt);
+        const std::string why = core::stock_problem(flat);
+        check("s009 stock: a landscape entry is refused, not turned -- and the "
+              "reason says portrait",
+              !why.empty() && why.find("portrait") != std::string::npos &&
+              flat[0].width_pt > flat[0].height_pt, why);
+
+        auto zero = seed;     zero[0].width_pt = 0.0;
+        check("s009 stock: a stock with no size is refused",
+              !core::stock_problem(zero).empty());
+
+        auto neg = seed;      neg[0].caliper_pt = -0.1;
+        check("s009 stock: a negative thickness is refused; zero (never "
+              "measured) is not",
+              !core::stock_problem(neg).empty() &&
+              core::stock_problem(std::vector<core::Paper>{seed[0]}).empty() &&
+              seed[0].caliper_pt == 0.0);
+
+        // The pump the editor writes through: what is saved is what loads,
+        // including a caliper that came from a ream.
+        const auto dir = std::filesystem::temp_directory_path() / "quire_selftest_stock";
+        std::error_code sec;
+        std::filesystem::remove_all(dir, sec);
+        auto edited = seed;
+        edited[0].caliper_pt = core::caliper_from_ream(core::inches(2.4), 500);
+        edited.push_back(edited[0]);
+        edited.back().name = "Scott's added stock";
+        const std::string file = (dir / "papers.json").string();
+        const bool saved = core::save_papers(file, edited);
+        const auto back = core::load_papers(file);
+        check("s009 stock: an edited library round-trips -- the added stock and "
+              "the ream caliper both come back",
+              saved && back.size() == edited.size() &&
+              back.back().name == "Scott's added stock" &&
+              std::abs(back[0].caliper_pt - core::inches(2.4) / 500.0) < 1e-9);
+        std::filesystem::remove_all(dir, sec);
+    }
+
+    // ── s009: the press's scale, as a ratio ──────────────────────────────────
+    {
+        std::cout << "\n-- s009: the scale ratio --\n";
+        core::ScaleRatio never;
+        check("s009 scale: an unmeasured ratio is 1:1 and SAYS it was never "
+              "measured -- not a measured 100%",
+              !never.measured() && never.factor() == 1.0 &&
+                  never.describe() == "never measured",
+              never.describe());
+        core::ScaleRatio r{320, 316};
+        check("s009 scale: 320 : 316 enlarges by true/measured and reads as "
+              "the two lengths first, the percentage second",
+              r.measured() && std::fabs(r.factor() - 320.0 / 316.0) < 1e-12 &&
+                  r.describe().rfind("320 : 316", 0) == 0 &&
+                  r.describe().find("101.3%") != std::string::npos,
+              r.describe());
+        check("s009 scale: half a ratio is no reading -- 320 : 0 is never measured",
+              !core::ScaleRatio{320, 0}.measured() &&
+                  core::ScaleRatio{320, 0}.factor() == 1.0);
+
+        // Letter landscape, 10 mm margin: the inset diagonal is 325.06 mm, so
+        // 320 would fit -- but Scott's rule is 305 mm, and a line longer than
+        // the rule is read in two placements. Capped at one placement: 300.
+        const int letter = core::diagonal_true_mm(core::inches(11.0),
+                                                  core::inches(8.5));
+        check("s009 scale: the Letter diagonal is 300 mm -- the sheet fits 320, "
+              "but one placement of a 12 in rule reads 300",
+              letter == 300, std::to_string(letter));
+        check("s009 scale: a sheet too small for the cap gets its own longest "
+              "whole 10 mm (5.5 x 8.5: 220 mm)",
+              core::diagonal_true_mm(core::inches(8.5), core::inches(5.5)) == 220,
+              std::to_string(core::diagonal_true_mm(core::inches(8.5), core::inches(5.5))));
+
+        // The round trip: the ratio survives, and a file written before s009
+        // (no fields at all) reads as never measured rather than as 1:1.
+        core::Press p;
+        p.name = "Text press";
+        p.scale = {320, 316};
+        core::Press back;
+        const bool ok = core::decode_press(core::encode_press(p), back);
+        check("s009 scale: the ratio round-trips through presses.json as the "
+              "two whole lengths",
+              ok && back.scale.true_mm == 320 && back.scale.measured_mm == 316);
+        core::Press old;
+        const bool ok_old = core::decode_press(R"({"name":"Old"})", old);
+        core::Press half, fine;
+        const bool ok_half = core::decode_press(
+            R"({"name":"H","scale_true_mm":300,"scale_measured_mm":295.5})", half);
+        const bool ok_fine = core::decode_press(
+            R"({"name":"F","scale_true_mm":300,"scale_measured_mm":295.55})", fine);
+        check("s009 scale: a press saved before s009 decodes as NEVER measured -- "
+              "the decoder does not guess",
+              ok_old && !old.scale.measured());
+        check("s009 scale: a reading to a tenth is kept (Scott's first sheet: "
+              "295.5 on 300); one claiming hundredths is refused as corrupt",
+              ok_half && half.scale.measured() && half.scale.measured_mm == 295.5 &&
+                  ok_fine && !fine.scale.measured());
+        core::ScaleRatio scott{300, 295.5};
+        check("s009 scale: 300 : 295.5 reads as Scott measured it and prints at 101.5%",
+              scott.describe().rfind("300 : 295.5", 0) == 0 &&
+                  scott.describe().find("101.5%") != std::string::npos &&
+                  std::fabs(scott.factor() - 300.0 / 295.5) < 1e-12,
+              scott.describe());
+
+        // The matrix: about the centre, and commuting with the turn.
+        const auto S = core::Matrix2D::scale_about(1.05, 396.0, 306.0);
+        const auto T = core::Matrix2D::half_turn(396.0, 306.0);
+        double cx = 0, cy = 0;
+        S.apply(396.0, 306.0, cx, cy);
+        const auto ST = S.then(T), TS = T.then(S);
+        const bool commute =
+            std::fabs(ST.a - TS.a) < 1e-12 && std::fabs(ST.d - TS.d) < 1e-12 &&
+            std::fabs(ST.e - TS.e) < 1e-9  && std::fabs(ST.f - TS.f) < 1e-9;
+        check("s009 scale: the scale holds the sheet centre still and commutes "
+              "with the half turn, so their order cannot matter",
+              std::fabs(cx - 396.0) < 1e-9 && std::fabs(cy - 306.0) < 1e-9 && commute);
+
+        // An unmeasured press imposes exactly as before s009.
+        core::Paper letter_paper = fixture_20_50();
+        core::Press plain; plain.name = "p"; plain.duplex = true;
+        plain.max_width_pt = core::inches(8.5); plain.max_height_pt = core::inches(14);
+        core::SignaturePlan plan;
+        plan.signatures.push_back(core::Signature{1, 16});
+        core::ImposeOptions io;
+        io.source_width_pt = core::inches(5.5); io.source_height_pt = core::inches(8.5);
+        const auto b0 = core::impose(plan, letter_paper, plain, io);
+        bool all_identity = !b0.empty();
+        for (const auto& s : b0.sheets)
+            if (!s.press_matrix.is_identity() || s.press_scale != 1.0) all_identity = false;
+        check("s009 scale: a press nobody measured leaves every press matrix the "
+              "identity -- the export is byte-for-byte what it was",
+              all_identity);
+    }
+
+    // ── s009: the scale diagonal on the calibration sheet ────────────────────
+    {
+        std::cout << "\n-- s009: the scale diagonal --\n";
+        core::Press press; press.name = "Text press"; press.duplex = true;
+        const auto spec = core::calibration_spec_for(fixture_20_50(), press, "2026-11-04");
+        const auto f = core::build_calibration_sheet(spec, core::SheetSide::Front);
+        const auto b = core::build_calibration_sheet(spec, core::SheetSide::Back);
+        const auto& dg = f.diagonal;
+
+        check("s009 diagonal: the front carries it, 300 mm end tick to end tick "
+              "-- one placement of a 12 in rule",
+              dg.present() && dg.true_mm == 300 &&
+                  std::fabs(dg.length_pt() - core::mm(300.0)) < 1e-6,
+              std::to_string(dg.length_pt() / core::kPtPerMm) + " mm");
+        check("s009 diagonal: the back has none -- it would cross the back's "
+              "instructions, and one reading of the press is all there is",
+              !b.diagonal.present() && b.diagonal.pieces.empty());
+
+        const double mx = (dg.x0 + dg.x1) / 2.0, my = (dg.y0 + dg.y1) / 2.0;
+        const double m10 = core::mm(10.0);
+        const bool inside =
+            std::min(dg.x0, dg.x1) >= m10 - 1e-9 && std::max(dg.x0, dg.x1) <= f.sheet_w_pt - m10 + 1e-9 &&
+            std::min(dg.y0, dg.y1) >= m10 - 1e-9 && std::max(dg.y0, dg.y1) <= f.sheet_h_pt - m10 + 1e-9;
+        check("s009 diagonal: centred on the sheet, upper-left to lower-right, "
+              "inside the 10 mm margin",
+              std::fabs(mx - f.fold_x_pt) < 1e-9 && std::fabs(my - f.centre_y_pt) < 1e-9 &&
+                  dg.y0 > dg.y1 && dg.x0 < dg.x1 && inside);
+
+        // No piece of the guide touches any other mark: a crossing is a place
+        // a rule cannot be read through.
+        auto crosses = [](const core::Segment& p, const core::Segment& q) {
+            auto orient = [](double ax, double ay, double bx, double by, double cx, double cy) {
+                return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            };
+            const double d1 = orient(q.x0, q.y0, q.x1, q.y1, p.x0, p.y0);
+            const double d2 = orient(q.x0, q.y0, q.x1, q.y1, p.x1, p.y1);
+            const double d3 = orient(p.x0, p.y0, p.x1, p.y1, q.x0, q.y0);
+            const double d4 = orient(p.x0, p.y0, p.x1, p.y1, q.x1, q.y1);
+            return ((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0));
+        };
+        const auto marks = b.all_segments();   // the shared marks, mirrored...
+        auto front_marks = f.all_segments();   // ...and the front's own
+        front_marks.resize(front_marks.size() - dg.pieces.size() - 2);
+        bool clear = !dg.pieces.empty();
+        std::string hit;
+        for (const auto& piece : dg.pieces)
+            for (const auto& m : front_marks)
+                if (crosses(piece, m)) { clear = false; hit = "a piece crosses a mark"; }
+        check("s009 diagonal: the guide is broken wherever it would cross a "
+              "mark -- the centre target and both gauges stay readable",
+              clear, clear ? std::to_string(dg.pieces.size()) + " pieces" : hit);
+
+        // And it stays out of the instruction block.
+        double top = 0.0;
+        for (const auto& t : f.text) if (t.in_column) top = std::max(top, t.y + t.size_pt);
+        bool off_text = true;
+        for (const auto& piece : dg.pieces)
+            for (double s = 0.0; s <= 1.0; s += 0.01) {
+                const double x = piece.x0 + s * (piece.x1 - piece.x0);
+                const double y = piece.y0 + s * (piece.y1 - piece.y0);
+                if (x >= f.text_column_left_pt && x <= f.text_column_right_pt && y <= top)
+                    off_text = false;
+            }
+        check("s009 diagonal: it never enters the front's instruction block",
+              off_text);
+
+        // Nor any caption. The core has no font, so a caption is boxed at a
+        // generous 5pt a character and its size above the baseline -- the
+        // same allowance the fold test uses. (The first build ran the line
+        // straight through "5.000 in down".)
+        bool off_captions = true;
+        std::string through;
+        for (const auto& t : f.text) {
+            if (t.in_column) continue;
+            const double x0 = t.x, x1 = t.x + 5.0 * static_cast<double>(t.text.size());
+            const double y0 = t.y - 2.0, y1 = t.y + t.size_pt;
+            for (const auto& piece : dg.pieces)
+                for (double s = 0.0; s <= 1.0; s += 0.005) {
+                    const double x = piece.x0 + s * (piece.x1 - piece.x0);
+                    const double y = piece.y0 + s * (piece.y1 - piece.y0);
+                    if (x >= x0 && x <= x1 && y >= y0 && y <= y1) {
+                        off_captions = false; through = t.text;
+                    }
+                }
+        }
+        // The CHECK sheet: the same geometry, labelled so it cannot be taken
+        // for a calibration. (The scale itself is the writer's, applied about
+        // the centre; the core draws true size either way.)
+        core::CalibrationSpec cs = spec;
+        cs.check_ratio = "300 : 295.5";
+        const auto cf = core::build_calibration_sheet(cs, core::SheetSide::Front);
+        bool titled = false, captioned = false;
+        for (const auto& t : cf.text) {
+            if (t.text.find("SCALE CHECK, CORRECTED") != std::string::npos) titled = true;
+            if (!t.in_column && t.text.find("Compare, do not record") != std::string::npos)
+                captioned = true;
+        }
+        check("s009 check: the check sheet says CORRECTED in its title and beside "
+              "the diagonal -- measured as a calibration it would compound the scale",
+              titled && captioned && !spec.is_check() && cs.is_check());
+        check("s009 check: its marks are the calibration sheet's, unmoved -- the "
+              "correction is the writer's, about the centre, as the exporter's is",
+              cf.all_segments().size() == f.all_segments().size() &&
+                  std::fabs(cf.diagonal.length_pt() - f.diagonal.length_pt()) < 1e-9);
+
+        check("s009 diagonal: it runs through no caption", off_captions,
+              off_captions ? std::string("clear") : "through \"" + through + "\"");
+    }
+
+    // ── s009: centring per side ──────────────────────────────────────────────
+    {
+        std::cout << "\n-- s009: centring per side --\n";
+        core::Paper letter = fixture_20_50();
+        core::Press plain; plain.name = "p"; plain.duplex = true;
+        plain.max_width_pt = core::inches(8.5); plain.max_height_pt = core::inches(14);
+        core::Press shifted = plain;
+        shifted.front_offset = {core::mm(1.5), core::mm(-0.5)};
+        shifted.back_offset  = {core::mm(1.5), core::mm(0.3)};
+        core::SignaturePlan plan;
+        plan.signatures.push_back(core::Signature{1, 16});
+        core::ImposeOptions io;
+        io.source_width_pt = core::inches(5.5); io.source_height_pt = core::inches(8.5);
+        io.apply_creep = false;
+        const auto a0 = core::impose(plan, letter, plain, io);
+        const auto a1 = core::impose(plan, letter, shifted, io);
+        bool each = !a0.empty() && a0.sheets.size() == a1.sheets.size();
+        for (std::size_t i = 0; each && i < a0.sheets.size(); ++i) {
+            const auto& o = a0.sheets[i];
+            const auto& n = a1.sheets[i];
+            const auto& off = n.side == core::SheetSide::Front ? shifted.front_offset
+                                                               : shifted.back_offset;
+            for (auto [p, q] : {std::pair{&o.left, &n.left}, std::pair{&o.right, &n.right}})
+                if (std::fabs(q->x_pt - p->x_pt - off.dx_pt) > 1e-9 ||
+                    std::fabs(q->y_pt - p->y_pt - off.dy_pt) > 1e-9)
+                    each = false;
+        }
+        check("s009 centring: every front moves by the front's offset and every "
+              "back by the back's -- each side its own, as humidity has it",
+              each);
+        // Scott's rule, from paper: a front that LANDED 2 mm left of centre
+        // (entered -2) needs 2 mm added on the left and 2 mm taken off the
+        // right -- the artwork moves RIGHT. The first cut moved it left.
+        const auto fix = core::offset_from_landed(-2.0, 0.0);
+        const auto up  = core::offset_from_landed(0.0, 1.0);
+        check("s009 centring: landed -2 (left) moves the artwork 2 mm RIGHT; "
+              "landed +1 (high) moves it 1 mm down -- Scott's rule, and its inverse",
+              std::fabs(fix.dx_pt - core::mm(2.0)) < 1e-9 && fix.dy_pt == 0.0 &&
+                  std::fabs(up.dy_pt + core::mm(1.0)) < 1e-9 &&
+                  std::fabs(core::landed_from_offset_mm(fix.dx_pt) + 2.0) < 1e-9);
+
+        core::Press back;
+        check("s009 centring: the front offset round-trips; a file from before "
+              "s009 reads as no shift",
+              core::decode_press(core::encode_press(shifted), back) &&
+                  std::fabs(back.front_offset.dx_pt - core::mm(1.5)) < 1e-9 &&
+                  std::fabs(back.front_offset.dy_pt - core::mm(-0.5)) < 1e-9);
+    }
+
+    // ── s009 3c: what Quire tells CUPS ───────────────────────────────────────
+    {
+        std::cout << "\n-- s009: print options --\n";
+        const core::Paper& letter = fixture_20_50();
+        core::Press duplex; duplex.name = "Text press"; duplex.duplex = true;
+        const auto o = core::sheet_print_options(duplex, letter);
+        check("s009 print: a half-fold signature flips on the SHORT edge -- the "
+              "edge parallel to the fold, so both sides print heads-up (Scott)",
+              core::option_value(o, "sides") == "two-sided-short-edge",
+              core::option_value(o, "sides"));
+        check("s009 print: the edge is derived from the fold, not stored -- the "
+              "same answer half_fold_axis gives",
+              core::half_fold_axis(letter) == core::FoldAxis::ShortEdge);
+        check("s009 print: no scaling of any kind is asked for -- the page already "
+              "carries the only scale anyone measured",
+              core::option_value(o, "print-scaling") == "none" &&
+                  core::option_value(o, "fit-to-page") == "false" &&
+                  core::option_value(o, "scaling") == "100");
+        check("s009 print: landscape, on Letter by its standard name",
+              core::option_value(o, "orientation-requested") == "4" &&
+                  core::option_value(o, "media") == "Letter",
+              core::option_value(o, "media"));
+        core::Press simplex = duplex; simplex.duplex = false;
+        check("s009 print: a press that cannot duplex is sent one-sided",
+              core::option_value(core::sheet_print_options(simplex, letter), "sides") ==
+                  "one-sided");
+        core::Paper odd = letter; odd.width_pt = core::inches(12); odd.height_pt = core::inches(18);
+        check("s009 print: a size with no standard name goes as a CUPS custom size",
+              core::option_value(core::sheet_print_options(duplex, odd), "media") ==
+                  "Custom.12x18in",
+              core::option_value(core::sheet_print_options(duplex, odd), "media"));
+
+        check("s009 print: the dialog is preset with the PWG standard size when "
+              "the stock has one, and with none (a custom size) when it does not",
+              core::standard_paper_name(letter) == "na_letter" &&
+                  core::standard_paper_name(odd).empty(),
+              core::standard_paper_name(letter));
+
+        core::Press q = duplex; q.queue = "Brother_HL_L2360D";
+        core::Press back;
+        core::Press none;
+        check("s009 print: the queue round-trips by NAME, and an old file reads as "
+              "the system default (empty) rather than a guess",
+              core::decode_press(core::encode_press(q), back) &&
+                  back.queue == "Brother_HL_L2360D" &&
+                  core::decode_press(R"({"name":"Old"})", none) && none.queue.empty());
     }
 
     std::cout << "-----------------------------------------------\n";

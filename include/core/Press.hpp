@@ -139,6 +139,52 @@ struct CalibrationRecord {
     Registration verdict()  const;
 };
 
+// ── s009: the press's scale, recorded as a RATIO ─────────────────────────────
+//
+// Scott's laser prints slightly undersize, uniformly (he measured it: 101.1%
+// brings it back). The correction is stored as the two lengths it was read
+// from -- the TRUE length of the calibration sheet's diagonal and what a rule
+// MEASURED along it, both whole millimetres -- not as a percentage. Scott's
+// practice from ten thousand print jobs: work in proportions, because a ratio
+// scales to any sheet and a bare number throws the measurement away. The
+// percentage is derived for display and nothing else; the exporter uses
+// true/measured directly, so no rounded figure ever reaches the math.
+//
+// TENTHS OF A MILLIMETRE, at most. Whole millimetres was the first call; then
+// Scott's first real sheet read 295.5 on the 300 mm line -- a half-millimetre
+// reading off a rule is real, and rounding it to 295 or 296 would move the
+// correction by 0.17%. One decimal is the finest a rule is read to, so the
+// field takes one and the decoder refuses anything finer: a reading claiming
+// hundredths is a typo, not a better instrument.
+//
+// THREE STATES again: zero in either term is "never measured", which is NOT a
+// measured 1:1. Consumers treat it as 1:1 so there is something to export, and
+// say so rather than implying a reading was taken.
+struct ScaleRatio {
+    int true_mm     = 0;   // the diagonal as drawn
+    double measured_mm = 0.0;   // the diagonal as printed, read off a rule; tenths
+
+    bool   measured() const { return true_mm > 0 && measured_mm > 0.0; }
+    // true / measured: > 1 enlarges, which is what an undersize press needs.
+    // 1.0 when never measured.
+    double factor()   const;
+    double percent()  const { return factor() * 100.0; }
+    // "300 : 295.5 -- prints at 101.5%" ("300 : 296" for a whole reading),
+    // or "never measured".
+    std::string describe() const;
+};
+
+// The longest whole 10 mm a diagonal can be inside a 10 mm margin on a sheet of
+// this size, CAPPED at what one rule reads in one placement -- the calibration
+// sheet's reference line. Letter: 300 mm (it would fit 320).
+//
+// THE CAP IS SCOTT'S RULE, not the sheet's (s009 3c): his rule is 12 in, 305
+// mm. A line longer than the rule is measured in two placements, and the error
+// at the join is larger than the millimetre of reading error the long line was
+// chosen to beat. One placement on 300 mm reads to +/-0.17%; a join costs more.
+inline constexpr int kRuleReachMm = 300;
+int diagonal_true_mm(double sheet_w_pt, double sheet_h_pt);
+
 struct Press {
     std::string     name;
     double          max_width_pt  = 0.0;   // largest sheet the path takes
@@ -162,6 +208,29 @@ struct Press {
     std::string                    calibrated_cartridge;  // read against this
     std::vector<CalibrationRecord> history;               // superseded readings
 
+    // ── s009 ────────────────────────────────────────────────────────────────
+    // The press's uniform scale, as measured off the calibration diagonal.
+    // Applied by the EXPORTER to both sides of every sheet, about the sheet's
+    // centre, so the signature PDFs print true at 100%. Never applied to the
+    // calibration sheet itself, which measures the press rather than correcting
+    // it.
+    ScaleRatio scale;
+
+    // s009 3c: the CUPS queue this profile prints on. Empty => the system's
+    // default printer. A NAME, not a guess: Quire never picks a queue by
+    // matching the profile's name to a printer's.
+    std::string queue;
+
+    // s009 (Scott): CENTRING, PER SIDE. His sheet showed the image 1.5 mm left
+    // along the 11 in edge on BOTH sides, and humidity moves it from day to
+    // day -- so the front gets its own offset beside `back_offset`, in the
+    // same convention: paper space, the side seen face-up and reading upright,
+    // positive dx toward the RIGHT edge, positive dy toward the TOP. Applied to
+    // every front (duplex or not); `back_offset` to every back. Probably also
+    // what the pdfjam `--trim "4pt 0pt -4pt 0pt"` was really correcting: it
+    // trimmed every page, and 4pt is 1.41 mm.
+    DuplexOffset front_offset;
+
     // Never measured. Distinct from a measured zero -- see the header note.
     bool calibrated() const { return !calibrated_on.empty(); }
 
@@ -178,6 +247,14 @@ struct Press {
     // and refusing the second would reject the cover press's own stock.
     bool accepts(const Paper&) const;
 };
+
+// s009, Scott's rule: a centring READING is where the spread landed relative
+// to the paper's centre, side face-up, mm, left and down negative. The offset
+// that cancels it is the opposite move: landed -2 -> 2 mm added on the left,
+// 2 mm off the right, artwork moves RIGHT. One function, pinned by a test,
+// because this sign went the wrong way once on paper.
+DuplexOffset offset_from_landed(double landed_x_mm, double landed_y_mm);
+double       landed_from_offset_mm(double offset_pt);   // the inverse, for display
 
 const std::vector<Press>& press_profiles();
 const Press*              find_press(const std::string& name);  // nullptr if absent

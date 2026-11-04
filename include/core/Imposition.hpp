@@ -100,6 +100,11 @@ struct Matrix2D {
     // Rotation by 180 degrees about (cx, cy). The only rotation Quire needs at
     // v1: it is what cancels a press that turns the sheet the other way.
     static Matrix2D half_turn(double cx, double cy);
+    // Uniform scale by `s` about (cx, cy). s009: the press's measured scale,
+    // applied about the sheet's centre. Commutes with half_turn about the same
+    // point -- both are multiples of the identity there -- so the order the two
+    // are composed in cannot matter, and a test pins that it does not.
+    static Matrix2D scale_about(double s, double cx, double cy);
 
     bool is_identity() const;
 
@@ -166,8 +171,15 @@ struct ImposedSheet {
     // have nothing to cancel and would print the front upside down. So this is
     // identity on every front and, on a Turned press, a half turn on every back
     // -- the same asymmetry `back_offset` has, describing the same event.
+    //
+    // s009: it ALSO carries the press's measured scale (Press::scale), on BOTH
+    // sides -- unlike the turn, an undersize press shrinks the front exactly as
+    // much as the back. So press_matrix is no longer identity-on-every-front
+    // once a scale is recorded; `pre_rotated` stays the turn's own flag and
+    // `press_scale` says what the scale term is.
     Matrix2D press_matrix;
-    bool     pre_rotated = false;   // press_matrix is not the identity
+    bool     pre_rotated = false;   // the TURN is in press_matrix
+    double   press_scale = 1.0;     // true/measured; 1.0 when never measured
 
     // "Signature 3 of 13 -- sheet 2 of 4, front"
     std::string label(int signature_count) const;

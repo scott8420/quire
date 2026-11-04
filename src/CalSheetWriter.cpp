@@ -23,7 +23,8 @@ std::string today_iso() {
 }
 
 bool write_pdf(const std::vector<core::CalibrationDrawing>& sides,
-               const std::string& path, std::string& error) {
+               const std::string& path, std::string& error, double press_scale,
+               core::DuplexOffset front_shift, core::DuplexOffset back_shift) {
     error.clear();
     if (sides.empty()) {
         error = "nothing to draw: no sides given";
@@ -60,6 +61,21 @@ bool write_pdf(const std::vector<core::CalibrationDrawing>& sides,
         auto cr      = Cairo::Context::create(surface);
 
         for (const auto& page : sides) {
+            // s009: a check sheet's correction, about the sheet centre. One
+            // transform on the context for the whole page: a uniform scale
+            // does not mirror, so the text exemption the flip needed (header)
+            // does not apply here, and the y-flip is about the same centre.
+            cr->save();
+            // The shift is applied AFTER the scale (paper space: scale about the
+            // centre, then move), so in Cairo's call order it comes first. y is
+            // negated: paper space counts up, Cairo down.
+            const auto& sh = page.side == core::SheetSide::Back ? back_shift : front_shift;
+            if (!sh.is_zero()) cr->translate(sh.dx_pt, -sh.dy_pt);
+            if (press_scale != 1.0) {
+                cr->translate(d.sheet_w_pt / 2.0, d.sheet_h_pt / 2.0);
+                cr->scale(press_scale, press_scale);
+                cr->translate(-d.sheet_w_pt / 2.0, -d.sheet_h_pt / 2.0);
+            }
             // No background is painted. The page is white because paper is
             // white, and a filled rectangle would be an image the size of the
             // sheet for a press to lay down for no reason.
@@ -113,6 +129,7 @@ bool write_pdf(const std::vector<core::CalibrationDrawing>& sides,
                 cr->show_text(t.text);
             }
 
+            cr->restore();
             cr->show_page();
         }
         surface->finish();

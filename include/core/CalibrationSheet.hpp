@@ -112,8 +112,10 @@
 // the front, because a back page for a machine that cannot print one is a sheet
 // Scott has to hand-feed to learn nothing.
 //
-// SCALE. 1/16 inch ticks, longer at the quarter, longest at the inch. Total
-// ruler length about half an inch, because Press::kDriftCeilingPt says the
+// SCALE. Millimetre ticks (s009, Scott: "use mm"), longer every 5 mm, longest
+// at zero -- the rule he measures with reads mm, and the 1/16 in ticks this
+// replaced were 1.6 mm apart, too coarse for the 1.5 mm his press actually
+// lands off centre. Total ruler length ten millimetres, because Press::kDriftCeilingPt says the
 // phenomenon never exceeds 9pt and a 1.5 inch rule would be three times longer
 // than the thing it measures. A selftest pins the half-span against that
 // ceiling: an instrument that cannot display the largest reading the model
@@ -165,7 +167,7 @@ namespace quire::core {
 
 // The division a tick marks. Named for the DIVISION, not for the length, so a
 // change of tick lengths cannot silently change what a tick means.
-enum class TickRank { Sixteenth, Quarter, Inch };
+enum class TickRank { Mm, Five, Zero };   // s009: was Sixteenth / Quarter / Inch
 const char* tick_rank_name(TickRank);
 
 // Which axis a comb's ticks measure DISPLACEMENT along.
@@ -209,7 +211,7 @@ struct TextLine {
 };
 
 struct Tick {
-    TickRank rank      = TickRank::Sixteenth;
+    TickRank rank      = TickRank::Mm;
     int      index     = 0;      // sixteenths from zero, signed
     double   offset_pt = 0.0;    // index * pitch; the reading this tick names
     Segment  line;
@@ -244,17 +246,47 @@ struct Gauge {
 
 // Everything the sheet is made of. Every parameter is here rather than baked
 // into the builder so the selftest can move one and watch the geometry follow.
+// ── s009: the scale diagonal ─────────────────────────────────────────────────
+//
+// Scott's method, from ten thousand print jobs: measure a printer's scale along
+// the LONGEST DIAGONAL the sheet allows, as a whole number of millimetres. One
+// reading tests both directions, and the longer the line the less a millimetre
+// of reading error matters. Its true length is the longest whole 10 mm that
+// fits inside a 10 mm margin (`diagonal_true_mm`), capped at what one
+// placement of Scott's 12 in rule reads -- 300 mm on Letter -- so the ratio
+// true : measured is a division he can check by hand.
+//
+// It runs upper-left to lower-right on the FRONT ONLY. The other diagonal would
+// cross the front's instruction block, and the back's block sits in the
+// mirrored quadrant, so the back gets none: the scale is a property of the
+// press, and one reading of it is the whole of what is needed.
+//
+// THE LINE IS BROKEN where it would cross another mark -- round the centre
+// target, and at each gauge -- because two lines that touch are a crossing a
+// rule cannot be read through. What is MEASURED is the distance between the two
+// end ticks, which are always whole; the line between them is only a guide for
+// laying the rule.
+struct Diagonal {
+    int     true_mm = 0;                   // 0 => not drawn (the back)
+    double  x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;   // the end points
+    Segment cap0, cap1;                    // the end ticks, across the line
+    std::vector<Segment> pieces;           // the guide, with its gaps
+
+    bool   present()   const { return true_mm > 0; }
+    double length_pt() const;              // end point to end point
+};
+
 struct CalibrationSpec {
     // The sheet as it will be PRINTED: landscape, long edge horizontal.
     double sheet_w_pt = 0.0;
     double sheet_h_pt = 0.0;
 
-    double tick_pitch_pt   = inches(1.0 / 16.0);
-    int    ticks_each_side = 4;     // 4 * 1/16 = 1/4 in each way, 1/2 in total
+    double tick_pitch_pt   = mm(1.0);
+    int    ticks_each_side = 5;     // 5 mm each way, 10 mm in total
 
-    double len_sixteenth_pt = 5.0;
-    double len_quarter_pt   = 9.0;
-    double len_inch_pt      = 14.0;
+    double len_mm_pt   = 5.0;
+    double len_five_pt = 9.0;
+    double len_zero_pt = 14.0;
 
     double hair_pt = 0.35;   // the fold line
     double fine_pt = 0.40;   // the ticks
@@ -272,10 +304,11 @@ struct CalibrationSpec {
     double scale_offset_pt = inches(1.0);
 
     // The gauges' stated lengths. Long, because sensitivity is proportional:
-    // a 4% shrink is 0.32in over 8in and an easy call with a rule, but 0.02in
-    // over half an inch and no call at all.
-    double gauge_x_pt = inches(8.0);
-    double gauge_y_pt = inches(5.0);
+    // a 4% shrink is 8 mm over 200 mm and an easy call with a rule, but 0.4 mm
+    // over ten millimetres and no call at all. s009: whole millimetres, like
+    // every other number on the sheet.
+    double gauge_x_pt = mm(200.0);
+    double gauge_y_pt = mm(120.0);
     double gauge_cap_pt = 9.0;
 
     // Stamped on the sheet so a print found on the bench a fortnight later
@@ -285,6 +318,15 @@ struct CalibrationSpec {
     std::string press_name;
     std::string cartridge;
     std::string printed_on;    // ISO-8601; caller supplies, the core has no clock
+
+    // s009: a CHECK sheet, not a calibration. Non-empty means the writer will
+    // print this sheet with the press's recorded scale applied, and this is
+    // that ratio in words ("300 : 295.5"). The sheet SAYS so in its title and
+    // beside the diagonal, because a check sheet measured as a calibration
+    // would compound the correction -- the reading would come back ~100% and
+    // "fix" a press that is already fixed.
+    std::string check_ratio;
+    bool is_check() const { return !check_ratio.empty(); }
 
     double ruler_half_span_pt() const { return tick_pitch_pt * ticks_each_side; }
     bool   valid() const;      // a sheet with no size draws nothing
@@ -317,6 +359,7 @@ struct CalibrationDrawing {
     std::vector<Comb>     combs;    // exactly two: the X scale, then the Y
     std::vector<Gauge>    gauges;   // exactly two: across, then down
     std::vector<TextLine> text;
+    Diagonal              diagonal;   // s009; present on the front only
 
     // The reserved column the text is authored into, clear of the fold.
     double text_column_left_pt = 0.0, text_column_right_pt = 0.0;

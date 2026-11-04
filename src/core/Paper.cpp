@@ -136,6 +136,29 @@ double caliper_from_ream(double stack_pt, int sheets) {
     return stack_pt / static_cast<double>(sheets);
 }
 
+std::string stock_problem(const std::vector<Paper>& lib) {
+    if (lib.empty()) return "The library needs at least one stock.";
+    for (std::size_t i = 0; i < lib.size(); ++i) {
+        const Paper& p = lib[i];
+        const std::string who = p.name.empty()
+            ? "Stock " + std::to_string(i + 1) : "\u201c" + p.name + "\u201d";
+        if (p.name.empty())
+            return who + " has no name.";
+        for (std::size_t j = 0; j < i; ++j)
+            if (lib[j].name == p.name)
+                return "Two stocks are named " + who + " \u2014 names choose a "
+                       "stock, so each must be different.";
+        if (!(p.width_pt > 0.0) || !(p.height_pt > 0.0))
+            return who + " needs a width and a height.";
+        if (p.width_pt > p.height_pt)
+            return who + " is entered landscape. Enter it portrait, as bought "
+                   "\u2014 the narrower edge is the width.";
+        if (p.caliper_pt < 0.0)
+            return who + " has a negative thickness.";
+    }
+    return {};
+}
+
 const Paper* find_paper(const std::string& name) {
     for (const auto& p : paper_stock())
         if (p.name == name) return &p;
