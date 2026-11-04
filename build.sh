@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Quire build. Deps (Ubuntu/Debian): libgtkmm-4.0-dev libspdlog-dev cmake g++.
+# Quire build.
+# Deps (Ubuntu/Debian): libgtkmm-4.0-dev libpoppler-glib-dev libspdlog-dev
+#                       libqpdf-dev cmake g++
+# Deps (Fedora):        gtkmm4.0-devel poppler-glib-devel spdlog-devel
+#                       qpdf-devel cmake gcc-c++
 set -e
 cd "$(dirname "${BASH_SOURCE[0]}")"
 cmake -B build

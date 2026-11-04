@@ -160,6 +160,12 @@ struct ImposedSheet {
     // ignores. Identity, or a half turn when the press lands its back side the
     // other way up (Press::DuplexBack). It cancels the machine, so the ink still
     // arrives in paper space -- which is exactly why the preview may ignore it.
+    //
+    // IT IS NEVER SET ON A FRONT SIDE. The machine images the front, THEN turns
+    // the sheet, THEN images the back; a pre-compensation on the front would
+    // have nothing to cancel and would print the front upside down. So this is
+    // identity on every front and, on a Turned press, a half turn on every back
+    // -- the same asymmetry `back_offset` has, describing the same event.
     Matrix2D press_matrix;
     bool     pre_rotated = false;   // press_matrix is not the identity
 

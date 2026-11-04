@@ -12,21 +12,37 @@
 //   cmake --build build --target quire_selftest && ./build/quire_selftest
 
 #include "core/Binding.hpp"
+#include "core/CalibrationSheet.hpp"
 #include "core/Creep.hpp"
 #include "core/Imposition.hpp"
 #include "core/Paper.hpp"
 #include "core/PlanSolver.hpp"
 #include "core/Press.hpp"
 #include "core/Profiles.hpp"
+#include "core/Project.hpp"
 #include "core/Recents.hpp"
 #include "core/Shortcuts.hpp"
 #include "core/Signature.hpp"
 #include "core/TargetAdvisor.hpp"
 #include "core/TextMap.hpp"
 
+// s007 -- requirement 6. Not core, but the harness reaches it on purpose: the
+// exporter needs no GTK, so it lives in its own library and stays testable.
+#include "export/SignatureExport.hpp"
+
+#define POINTERHOLDER_TRANSITION 4
+#include <qpdf/Pl_Buffer.hh>
+#include <qpdf/QPDF.hh>
+#include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/QPDFPageObjectHelper.hh>
+#include <qpdf/QPDFWriter.hh>
+
 #include <algorithm>
 #include <cmath>
+#include <array>
 #include <filesystem>
+#include <sstream>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -1366,11 +1382,34 @@ int main() {
         core::Press turned = offset_press;
         turned.back_turn = core::DuplexBack::Turned;
         core::ImposedBook tb = core::impose(plan, *stock, turned, opts);
-        const bool front_plain = !tb.sheets[0].press_matrix.is_identity();
-        check("turn: a Turned press pre-rotates every side by half a turn",
-              front_plain && tb.sheets[0].pre_rotated && tb.sheets[1].pre_rotated);
-        check("turn: an Aligned press pre-rotates nothing",
-              off.sheets[0].press_matrix.is_identity() && !off.sheets[0].pre_rotated);
+
+        // Corrected at s008. Through s007 this asserted "every side", which was
+        // the bug wearing the test's clothes: the machine turns the sheet ONCE,
+        // between the two exposures, so exactly one side needs the cancelling
+        // matrix. Both profiles shipped `back_turn == Unknown`, which makes the
+        // turn the identity, so nothing ever showed it. Sheets alternate
+        // front, back, front, back -- so index 0 is a front and 1 is its back.
+        check("turn: a Turned press pre-rotates the BACK side and only the back",
+              tb.sheets[0].press_matrix.is_identity() && !tb.sheets[0].pre_rotated &&
+              !tb.sheets[1].press_matrix.is_identity() && tb.sheets[1].pre_rotated,
+              std::string("front pre_rotated=") +
+                  (tb.sheets[0].pre_rotated ? "yes" : "no") + ", back=" +
+                  (tb.sheets[1].pre_rotated ? "yes" : "no"));
+
+        // Every side, not just the first pair: a fault that only shows on sheet
+        // 3 of signature 2 is exactly the kind this file exists to catch.
+        bool sides_correct = true;
+        for (const auto& s : tb.sheets) {
+            const bool want = (s.side == core::SheetSide::Back);
+            if (s.pre_rotated != want) sides_correct = false;
+            if (s.press_matrix.is_identity() == want) sides_correct = false;
+        }
+        check("turn: across the whole book, every back is turned and no front is",
+              sides_correct);
+
+        check("turn: an Aligned press pre-rotates nothing, on either side",
+              off.sheets[0].press_matrix.is_identity() && !off.sheets[0].pre_rotated &&
+              off.sheets[1].press_matrix.is_identity() && !off.sheets[1].pre_rotated);
         check("turn: Unknown is treated as Aligned, and is not the same fact",
               core::Press{}.back_turn == core::DuplexBack::Unknown &&
               std::string(core::duplex_back_name(core::DuplexBack::Unknown)) !=
@@ -2031,6 +2070,1694 @@ int main() {
               ream_guards);
 
         std::filesystem::remove_all(tmp, ec);
+    }
+
+    // ── s007: the calibration sheet, as geometry ────────────────────────────
+    // The instrument is drawn, not computed, so almost nothing about it can be
+    // proved headless -- Scott's eye is the channel that says whether it reads.
+    // What CAN be pinned is the handful of properties that make it an
+    // instrument at all rather than a decorated rectangle, and each of these
+    // was a real hazard rather than a hypothetical one.
+    {
+        std::cout << "\n-- s007: calibration sheet geometry --\n";
+
+        core::Paper stock = fixture_20_50();       // 8.5 x 11, portrait as bought
+        core::Press press;
+        press.name      = "text press";
+        press.cartridge = "third-party #4";
+
+        const auto spec = core::calibration_spec_for(stock, press, "2026-08-30");
+        const auto d    = core::build_calibration_sheet(spec);
+
+        // ── 1. Landscape, and folding it halves the LONG dimension ──────────
+        // The instrument has to fold the way the book folds, or the crease it
+        // is read against is not the crease the book has.
+        check("s007: the sheet is the stock turned landscape, and its fold runs "
+              "parallel to the short edge -- the same fold half_fold_axis names",
+              std::abs(d.sheet_w_pt - core::inches(11.0)) < 1e-9 &&
+              std::abs(d.sheet_h_pt - core::inches(8.5))  < 1e-9 &&
+              d.sheet_w_pt > d.sheet_h_pt &&
+              core::half_fold_axis(stock) == core::FoldAxis::ShortEdge,
+              std::to_string(d.sheet_w_pt) + " x " + std::to_string(d.sheet_h_pt));
+
+        // ── 2. The crosshair is at true centre, and true centre is ON the fold ──
+        // The whole test is "is the image centred on the sheet". A crosshair
+        // anywhere but dead centre measures a distance nobody cares about, and
+        // a fold line that does not pass through it measures a second one.
+        check("s007: the crosshair sits at true sheet centre and the fold passes "
+              "through it -- the crease and the mark are the same place",
+              std::abs(d.fold_x_pt   - d.sheet_w_pt / 2.0) < 1e-9 &&
+              std::abs(d.centre_y_pt - d.sheet_h_pt / 2.0) < 1e-9 &&
+              std::abs(d.crosshair_h.y0 - d.centre_y_pt)   < 1e-9 &&
+              std::abs(d.crosshair_v.x0 - d.fold_x_pt)     < 1e-9 &&
+              std::abs(d.fold.x0 - d.fold_x_pt)            < 1e-9 &&
+              std::abs(d.fold.x1 - d.fold_x_pt)            < 1e-9);
+
+        // ── 3. THE AXES. This is the s006 mistake, pinned ───────────────────
+        // I told Scott the dx scales ran down the fore-edges. The edges are
+        // gone now, but the confusion is not: ticks ADVANCE along the axis
+        // being measured and each tick line is DRAWN across it, and those two
+        // directions are exactly as easy to swap at the centre as at an edge.
+        const core::Comb* cx = d.comb(core::Axis::X);
+        const core::Comb* cy = d.comb(core::Axis::Y);
+        check("s007: exactly two scales, one per axis -- four combs collapsed to "
+              "two once skew stopped being separable from offset by any fix",
+              d.combs.size() == 2 && cx && cy);
+
+        bool drawn_across = cx && cy;
+        if (drawn_across) {
+            for (const core::Comb* c : {cx, cy})
+                for (const auto& t : c->ticks) {
+                    const bool ok = (c->axis == core::Axis::X)
+                        ? std::abs(t.line.x1 - t.line.x0) < 1e-9
+                        : std::abs(t.line.y1 - t.line.y0) < 1e-9;
+                    if (!ok) drawn_across = false;
+                }
+        }
+        check("s007: every tick line is drawn ACROSS the axis its scale measures "
+              "-- position is the reading, so a tick with extent on that axis "
+              "would have no single position to read",
+              drawn_across);
+
+        // ── 4. Zero is the crosshair's centre, on both scales ───────────────
+        // There is no datum to rule from any more: the reading is which tick
+        // the crease crosses, and the crease is the paper's own centre.
+        // Each scale is offset along the axis it does NOT measure, so neither
+        // zero moves off the sheet's centre. The hairline crossing each scale
+        // marks that zero, and the crease lands on the same hairline.
+        bool zeros_centred = cx && cy;
+        if (zeros_centred) {
+            zeros_centred =
+                std::abs(cx->origin_x_pt - d.fold_x_pt)   < 1e-9 &&
+                std::abs(cy->origin_y_pt - d.centre_y_pt) < 1e-9 &&
+                std::abs(cx->zero()->line.x0 - d.fold_x_pt)   < 1e-9 &&
+                std::abs(cy->zero()->line.y0 - d.centre_y_pt) < 1e-9 &&
+                // ...and each is genuinely displaced along its free axis.
+                std::abs(cx->origin_y_pt - d.centre_y_pt) > 1e-9 &&
+                std::abs(cy->origin_x_pt - d.fold_x_pt)   > 1e-9;
+        }
+        check("s007: each scale is offset only along the axis it does NOT "
+              "measure, so moving it clear of the other cannot move its zero",
+              zeros_centred);
+
+        // THE TANGLE. Two perpendicular rulers about one origin cross each
+        // other within a tick length of zero -- exactly where the reading is
+        // taken. I built it that way first and saw it in the rendered sheet.
+        // This holds the separation that fixed it.
+        double closest = 1e9;
+        if (cx && cy)
+            for (const auto& a : cx->ticks)
+                for (const auto& b : cy->ticks) {
+                    const double dx = std::abs(a.line.x0 - b.line.x0);
+                    const double dy = std::abs(a.line.y0 - b.line.y0);
+                    closest = std::min(closest, std::max(dx, dy));
+                }
+        check("s007: no tick of one scale comes within a tick length of the "
+              "other -- perpendicular rulers sharing an origin tangle at zero",
+              closest > spec.len_inch_pt,
+              std::to_string(closest) + "pt apart vs " +
+              std::to_string(spec.len_inch_pt) + "pt longest tick");
+
+        // ── 4b. The arms ARE the rulers ─────────────────────────────────────
+        // Their length is the scale's half span rather than a second number
+        // that could drift away from it -- an arm shorter than its own ticks
+        // would put the outermost reading off the end of the thing it is read
+        // against.
+        check("s007: every scale's spine spans its own ticks exactly, and the "
+              "crosshair matches, so no tick falls off the line it sits on",
+              cx && cy &&
+              std::abs(cx->spine.length_pt() -
+                       2.0 * spec.ruler_half_span_pt()) < 1e-9 &&
+              std::abs(cy->spine.length_pt() -
+                       2.0 * spec.ruler_half_span_pt()) < 1e-9 &&
+              std::abs(d.crosshair_h.length_pt() -
+                       2.0 * spec.crosshair_arm_pt()) < 1e-9);
+
+        // ── 4c. Both hairlines run the full length of their crease ──────────
+        check("s007: the fold runs the full height and the centre line the full "
+              "width, so each crease can be compared along its whole run",
+              std::abs(d.fold.length_pt() - d.sheet_h_pt) < 1e-9 &&
+              std::abs(d.centre_line.length_pt() - d.sheet_w_pt) < 1e-9 &&
+              std::abs(d.centre_line.y0 - d.centre_y_pt) < 1e-9 &&
+              std::abs(d.centre_line.y1 - d.centre_y_pt) < 1e-9);
+
+        // ── 5. The ruler must be able to show the largest fault the model admits ──
+        // Press::kDriftCeilingPt is the ceiling on what this press does; past
+        // it the verdict is OutOfRange and the fix is mechanical. An instrument
+        // whose scale runs out before that ceiling cannot display the reading
+        // that would produce the fourth verdict -- so the two numbers are tied
+        // here, and shortening the ruler below the ceiling fails the build.
+        check("s007: the ruler's half span reaches past the drift ceiling, so "
+              "every reading the verdict can classify is one the sheet can show",
+              spec.ruler_half_span_pt() > core::kDriftCeilingPt,
+              std::to_string(spec.ruler_half_span_pt()) + "pt half span vs " +
+              std::to_string(core::kDriftCeilingPt) + "pt ceiling");
+
+        // ── 6. Pitch and hierarchy ──────────────────────────────────────────
+        // 1/16 ticks, longer at the quarter, longest at the inch. The quarter
+        // rank is DERIVED from the pitch rather than written as "every 4th", so
+        // a changed pitch cannot leave ranks naming divisions ticks miss.
+        bool hierarchy = cx != nullptr;
+        if (hierarchy) {
+            hierarchy = cx->ticks.size() == 9;   // 4 each side of zero
+            for (const auto& t : cx->ticks) {
+                const double expect =
+                    (t.rank == core::TickRank::Inch)    ? spec.len_inch_pt
+                  : (t.rank == core::TickRank::Quarter) ? spec.len_quarter_pt
+                                                        : spec.len_sixteenth_pt;
+                if (std::abs(t.line.length_pt() - expect) > 1e-9) hierarchy = false;
+                if (std::abs(t.offset_pt - t.index * core::inches(1.0/16.0)) > 1e-9)
+                    hierarchy = false;
+            }
+            hierarchy = hierarchy &&
+                        cx->ticks.front().rank == core::TickRank::Quarter &&
+                        cx->ticks.back().rank  == core::TickRank::Quarter &&
+                        cx->ticks[4].rank      == core::TickRank::Inch &&
+                        spec.len_inch_pt > spec.len_quarter_pt &&
+                        spec.len_quarter_pt > spec.len_sixteenth_pt;
+        }
+        check("s007: nine ticks at 1/16 in, longest at the inch, longer at the "
+              "quarter -- and the quarter rank derived from the pitch, not "
+              "counted as every fourth",
+              hierarchy);
+
+        // ── 7. Nothing but the two hairlines goes near an edge ─────────────
+        // The reverse of the s006 test, and the reverse for a stated reason. A
+        // laser engine will not image the outermost ~1/6 inch, so the old
+        // edge-mounted combs printed clipped; the scales moved inward when the
+        // skew argument that put them there stopped paying for itself. The
+        // hairlines still run edge to edge, because a line that stops short
+        // cannot be compared to a crease along its whole length.
+        const double kDeadZonePt = core::inches(1.0 / 6.0);
+        bool clear_of_edges = true;
+        for (const auto& c : d.combs)
+            for (const auto& t : c.ticks) {
+                for (double x : {t.line.x0, t.line.x1})
+                    if (x < kDeadZonePt || x > d.sheet_w_pt - kDeadZonePt)
+                        clear_of_edges = false;
+                for (double yv : {t.line.y0, t.line.y1})
+                    if (yv < kDeadZonePt || yv > d.sheet_h_pt - kDeadZonePt)
+                        clear_of_edges = false;
+            }
+        check("s007: no tick lies within the engine's unprintable border, so "
+              "nothing that carries a reading can print clipped",
+              clear_of_edges);
+
+        // ── 8. Nothing is authored off the paper ────────────────────────────
+        bool on_sheet = true;
+        for (const auto& g : d.all_segments()) {
+            if (g.x0 < -1e-9 || g.x1 < -1e-9 || g.y0 < -1e-9 || g.y1 < -1e-9 ||
+                g.x0 > d.sheet_w_pt + 1e-9 || g.x1 > d.sheet_w_pt + 1e-9 ||
+                g.y0 > d.sheet_h_pt + 1e-9 || g.y1 > d.sheet_h_pt + 1e-9)
+                on_sheet = false;
+        }
+        check("s007: every segment lies within the sheet -- an instrument with "
+              "a mark off the paper is measuring against nothing",
+              on_sheet, std::to_string(d.all_segments().size()) + " segments");
+
+        // ── 9. Line weight stays in the fine band ───────────────────────────
+        // 0.35-0.5pt. The old 1.5pt figure was for reading THROUGH the paper on
+        // a light table, and that method is out; a heavy line is its own error
+        // bar when the phenomenon is a few points wide.
+        bool fine = true;
+        for (const auto& g : d.all_segments())
+            if (g.weight_pt < 0.35 - 1e-9 || g.weight_pt > 0.5 + 1e-9) fine = false;
+        check("s007: every line is drawn between 0.35 and 0.5pt -- at this scale "
+              "a heavy line is its own error bar",
+              fine);
+
+        // ── 10. The text column stays clear of the fold ─────────────────────
+        // The one layout fault that only shows up after printing: text creased
+        // down its middle. The core reserves the column; the renderer fits
+        // inside it.
+        bool text_clear = d.text_column_right_pt < d.fold_x_pt - 1e-9 &&
+                          d.text_column_left_pt  > 0.0 &&
+                          !d.text.empty();
+        for (const auto& t : d.text) {
+            if (!t.in_column) continue;   // gauge captions live beside their gauges
+            if (t.x < d.text_column_left_pt - 1e-9 ||
+                t.x > d.text_column_right_pt + 1e-9 ||
+                t.y < 0.0 || t.y > d.sheet_h_pt) text_clear = false;
+        }
+        check("s007: every text anchor sits inside a column reserved clear of "
+              "the fold, so nothing readable gets creased down its middle",
+              text_clear);
+
+        // ── 11. An unrecorded cartridge says so ON THE SHEET ────────────────
+        // A calibration is scoped to the cartridge, so a reading that cannot
+        // name one cannot be filed against anything. A blank where the name
+        // should be would read as an oversight rather than as the fact it is.
+        core::Press unnamed;
+        unnamed.name = "text press";
+        const auto d2 = core::build_calibration_sheet(
+            core::calibration_spec_for(stock, unnamed, ""));
+        bool says_so = false, says_date = false;
+        for (const auto& t : d2.text) {
+            if (t.text.find("cartridge not recorded") != std::string::npos) says_so = true;
+            if (t.text.find("date not recorded")      != std::string::npos) says_date = true;
+        }
+        check("s007: a press with no cartridge recorded prints that fact rather "
+              "than a blank -- the sheet states what it cannot be filed against",
+              says_so && says_date);
+
+        // ── 12. A sheet with no size draws nothing ──────────────────────────
+        // Honest unknowns again: zero in, empty out, not a degenerate rectangle
+        // of marks all on top of each other.
+        core::CalibrationSpec nil;
+        const auto d3 = core::build_calibration_sheet(nil);
+        check("s007: a spec with no sheet size yields an empty drawing rather "
+              "than a degenerate one -- nothing to print beats something wrong",
+              !nil.valid() && d3.empty() && d3.all_segments().empty() &&
+              d3.text.empty());
+
+        // ── 13. The sheet states WHY its scales are where they are ─────────
+        // The layout is not self-explanatory -- centre-mounted scales look like
+        // a simplification until you know that the alternative measured a fault
+        // this press cannot correct. A sheet found on the bench in a year
+        // should carry its own argument.
+        bool says_why = false, says_span = false;
+        for (const auto& t : d.text) {
+            if (t.text.find("cocking") != std::string::npos)  says_why = true;
+            if (t.text.find("0.250 in") != std::string::npos) says_span = true;
+            (void)0;
+        }
+        check("s007: the sheet prints why the scales sit at the centre and how "
+              "far they run, so the instrument explains itself on paper",
+              says_why && says_span);
+    }
+
+    // ── s007: the scale gauges ──────────────────────────────────────────────
+    // Every reading on this sheet is a length, so every reading is void if the
+    // print came out at anything but 100%. "Shrink to printable area" takes
+    // about 96% and nothing else on the sheet reveals it: the marks stay sharp,
+    // the ticks stay even, and the instrument reports a registration fault that
+    // is really a print-dialog setting. Not failing, but lying plausibly.
+    {
+        std::cout << "\n-- s007: the scale gauges --\n";
+
+        core::Paper stock = fixture_20_50();
+        core::Press press;
+        press.name = "text press"; press.cartridge = "third-party #4";
+        const auto spec = core::calibration_spec_for(stock, press, "2026-08-30");
+        const auto d = core::build_calibration_sheet(spec);
+
+        const core::Gauge* gx = nullptr;
+        const core::Gauge* gy = nullptr;
+        for (const auto& g : d.gauges)
+            (g.axis == core::Axis::X ? gx : gy) = &g;
+
+        // A gauge that claims a length its line does not have is worse than no
+        // gauge: it certifies a scaled print as being at size.
+        check("s007: one gauge per axis, and each line is exactly as long as it "
+              "claims -- a gauge that lies certifies a scaled print",
+              d.gauges.size() == 2 && gx && gy &&
+              gx->honest() && gy->honest() &&
+              std::abs(gx->length_pt - core::inches(8.0)) < 1e-9 &&
+              std::abs(gy->length_pt - core::inches(5.0)) < 1e-9);
+
+        // Sensitivity is proportional, so the gauge has to be long relative to
+        // the fault. A 4% shrink must move the end mark by more than the finest
+        // division the sheet asks anyone to read.
+        const double shrink_4pct = 0.04 * core::inches(8.0);
+        check("s007: a 4% shrink displaces the across gauge's end by more than "
+              "one tick, so the gauge is the more sensitive of the two readings",
+              shrink_4pct > spec.tick_pitch_pt,
+              std::to_string(shrink_4pct) + "pt vs a " +
+              std::to_string(spec.tick_pitch_pt) + "pt tick");
+
+        // The caps are drawn ACROSS the span, not beyond it, so a rule laid on
+        // the sheet reads between them and gets the number on the label.
+        bool caps_across = gx && gy &&
+            std::abs(gx->cap0.x0 - std::min(gx->line.x0, gx->line.x1)) < 1e-9 &&
+            std::abs(gx->cap1.x0 - std::max(gx->line.x0, gx->line.x1)) < 1e-9 &&
+            std::abs(gy->cap0.y0 - std::min(gy->line.y0, gy->line.y1)) < 1e-9;
+        check("s007: each end mark straddles the end of the span it terminates, "
+              "so the measured distance is the stated one",
+              caps_across);
+
+        // The label has to say what a wrong reading MEANS. "8.000 in" alone
+        // reads as decoration.
+        bool label_explains = false;
+        for (const auto& t : d.text)
+            if (t.in_column && t.text.find("scaled") != std::string::npos)
+                label_explains = true;
+        check("s007: the instruction block states what a wrong gauge MEANS -- "
+              "a bare number beside the line reads as decoration",
+              label_explains);
+
+        // The captions are exempt from the column, so they need their own
+        // guard: the first version ran clean through the fold, which is the
+        // one layout fault the column was reserved to prevent.
+        bool captions_clear = true;
+        for (const auto& t : d.text) {
+            if (t.in_column) continue;
+            // 7pt Sans averages well under 5pt a character; be generous.
+            const double wide = 5.0 * static_cast<double>(t.text.size());
+            const bool left_half  = (t.x + wide) < d.fold_x_pt;
+            const bool right_half = t.x > d.fold_x_pt;
+            if (!left_half && !right_half) captions_clear = false;
+        }
+        check("s007: no gauge caption straddles the fold -- an exemption from "
+              "the column is not an exemption from being creased",
+              captions_clear);
+
+        // Two rulers that touch are one ruler you cannot read.
+        bool gauges_apart = gx && gy;
+        if (gauges_apart) {
+            const double gy_top = std::max(gy->line.y0, gy->line.y1);
+            gauges_apart = gx->line.y0 > gy_top;
+        }
+        check("s007: the across gauge clears the down gauge's span, so a rule "
+              "laid along one never crosses the other",
+              gauges_apart);
+
+        // Gauge captions sit outside the reserved column, so they must not vote
+        // on the renderer's shrink factor -- fitting the block to a caption
+        // would shrink the prose to solve a problem the prose does not have.
+        int out_of_column = 0;
+        for (const auto& t : d.text) if (!t.in_column) ++out_of_column;
+        check("s007: the gauge captions are marked out-of-column, so no caption "
+              "can shrink the instruction block to fit itself",
+              out_of_column == 2);
+
+        // Nothing may sit in the engine's unprintable border -- least of all a
+        // gauge, whose whole value is that its ends are visible.
+        const double kDeadZonePt = core::inches(1.0 / 6.0);
+        bool inside = true;
+        for (const auto& g : d.gauges)
+            for (const auto& seg : {g.line, g.cap0, g.cap1})
+                for (double x : {seg.x0, seg.x1})
+                    if (x < kDeadZonePt || x > d.sheet_w_pt - kDeadZonePt)
+                        inside = false;
+        check("s007: both gauges clear the unprintable border, so neither can "
+              "lose the end mark that makes it readable",
+              inside);
+    }
+
+    // ── s007: the mirrored back ─────────────────────────────────────────────
+    {
+        std::cout << "\n-- s007: the mirrored back --\n";
+
+        core::Paper stock = fixture_20_50();
+        core::Press press;
+        press.name = "text press"; press.cartridge = "third-party #4";
+        const auto spec = core::calibration_spec_for(stock, press, "2026-08-30");
+        const auto f = core::build_calibration_sheet(spec, core::SheetSide::Front);
+        const auto b = core::build_calibration_sheet(spec, core::SheetSide::Back);
+
+        // Every mark on the back sits at the same PHYSICAL point on the sheet
+        // as its twin on the front. That is what mirroring buys, and it is the
+        // whole reason the two sides can be compared at all.
+        bool mirrored = f.all_segments().size() == b.all_segments().size();
+        if (mirrored) {
+            const auto fs = f.all_segments();
+            const auto bs = b.all_segments();
+            for (std::size_t i = 0; i < fs.size(); ++i)
+                if (std::abs(bs[i].x0 - (f.sheet_w_pt - fs[i].x0)) > 1e-9 ||
+                    std::abs(bs[i].x1 - (f.sheet_w_pt - fs[i].x1)) > 1e-9 ||
+                    std::abs(bs[i].y0 - fs[i].y0) > 1e-9 ||
+                    std::abs(bs[i].y1 - fs[i].y1) > 1e-9)
+                    mirrored = false;
+        }
+        check("s007: the back is the front with x -> W - x and y untouched -- "
+              "every mark, gauges included, lands behind its twin",
+              mirrored && !f.gauges.empty());
+
+        // The centre is its own mirror, so the TARGET backs up by construction
+        // and only the offset scales change sides. If the two sides then
+        // disagree, the disagreement is the back offset and nothing else.
+        check("s007: the crosshair, the fold and the centre line are unmoved by "
+              "the mirror -- the target backs up by construction",
+              std::abs(b.fold_x_pt - f.fold_x_pt)         < 1e-9 &&
+              std::abs(b.fold.x0 - f.fold.x0)             < 1e-9 &&
+              std::abs(b.centre_line.y0 - f.centre_line.y0) < 1e-9 &&
+              // The crosshair is symmetric about the centre, so mirroring only
+              // swaps which end is which: the SPAN it occupies is identical.
+              std::abs(std::min(b.crosshair_h.x0, b.crosshair_h.x1) -
+                       std::min(f.crosshair_h.x0, f.crosshair_h.x1)) < 1e-9 &&
+              std::abs(std::max(b.crosshair_h.x0, b.crosshair_h.x1) -
+                       std::max(f.crosshair_h.x0, f.crosshair_h.x1)) < 1e-9 &&
+              std::abs(b.crosshair_v.x0 - f.crosshair_v.x0) < 1e-9);
+
+        // The dy scale is the one thing that visibly changes sides, and the
+        // back's prose says so rather than leaving it to be discovered.
+        const core::Comb* fy = f.comb(core::Axis::Y);
+        const core::Comb* by = b.comb(core::Axis::Y);
+        check("s007: the dy scale sits right of centre on the front and left of "
+              "it on the back, the same distance out",
+              fy && by &&
+              fy->origin_x_pt > f.fold_x_pt && by->origin_x_pt < b.fold_x_pt &&
+              std::abs((fy->origin_x_pt - f.fold_x_pt) +
+                       (by->origin_x_pt - b.fold_x_pt)) < 1e-9 &&
+              std::abs(fy->origin_y_pt - by->origin_y_pt) < 1e-9);
+
+        // Mirrored geometry backs up; mirrored PROSE is unreadable. The two
+        // blocks are authored separately, and the back's says which side it is
+        // -- including the one fault that is read without measuring anything.
+        bool says_back = false, says_turn = false, says_left = false;
+        for (const auto& t : b.text) {
+            if (t.text.find("BACK") != std::string::npos)          says_back = true;
+            if (t.text.find("UPSIDE DOWN") != std::string::npos)   says_turn = true;
+            if (t.text.find("LEFT of the crosshair") != std::string::npos)
+                says_left = true;
+        }
+        check("s007: the back names itself, says its dy scale is on the left, "
+              "and tells Scott that upside-down text IS the duplex-turn reading",
+              says_back && says_turn && says_left);
+
+        // Both columns clear the fold, each on its own side of it.
+        bool columns_clear =
+            f.text_column_right_pt < f.fold_x_pt - 1e-9 &&
+            b.text_column_left_pt  > b.fold_x_pt + 1e-9 &&
+            b.text_column_right_pt < b.sheet_w_pt - 1e-9;
+        for (const auto& t : b.text) {
+            if (!t.in_column) continue;
+            if (t.x < b.text_column_left_pt - 1e-9 ||
+                t.x > b.text_column_right_pt + 1e-9) columns_clear = false;
+        }
+        check("s007: the back's text column is the front's mirrored, still clear "
+              "of the fold and still on the paper",
+              columns_clear);
+
+        // ── NOTHING IS PRE-COMPENSATED ──────────────────────────────────────
+        // This sheet is the instrument `back_offset` and `back_turn` are read
+        // FROM. A drawing that applied them would be measuring its own
+        // correction and would report centred on a press that was merely being
+        // compensated for -- report, don't correct, at its sharpest.
+        core::Press loaded = press;
+        loaded.back_offset = {8.0, 5.0};
+        loaded.back_turn   = core::DuplexBack::Turned;
+        const auto b2 = core::build_calibration_sheet(
+            core::calibration_spec_for(stock, loaded, "2026-08-30"),
+            core::SheetSide::Back);
+        bool untouched = b.all_segments().size() == b2.all_segments().size();
+        if (untouched) {
+            const auto s1 = b.all_segments();
+            const auto s2 = b2.all_segments();
+            for (std::size_t i = 0; i < s1.size(); ++i)
+                if (std::abs(s1[i].x0 - s2[i].x0) > 1e-9 ||
+                    std::abs(s1[i].y0 - s2[i].y0) > 1e-9) untouched = false;
+        }
+        check("s007: a stored back offset and a stored duplex turn change NO "
+              "geometry -- the sheet measures the press, it does not correct it",
+              untouched);
+    }
+
+    // ── s007: the arrow keys, and why they are NOT in the accel table ───────
+    {
+        std::cout << "\n-- s007: arrow-key navigation --\n";
+
+        const std::string kArrows[] = {
+            core::format_accel("Left"),      core::format_accel("Right"),
+            core::format_accel("<Alt>Left"), core::format_accel("<Alt>Right"),
+        };
+        auto is_arrow = [&](const std::string& keys) {
+            for (const auto& a : kArrows) if (keys == a) return true;
+            return false;
+        };
+
+        int arrow_rows = 0, wired_arrows = 0, preview = 0, imposed = 0;
+        for (const auto& s : core::shortcut_registry()) {
+            if (!is_arrow(s.display_keys())) continue;
+            ++arrow_rows;
+            if (!s.action.empty() || !s.accels.empty()) ++wired_arrows;
+            if (s.section == "Preview")        ++preview;
+            if (s.section == "Imposed sheets") ++imposed;
+        }
+
+        // An accel fires REGARDLESS OF FOCUS. Wire Left to win.page-prev and the
+        // left arrow dies inside the extent field the moment Scott moves a caret
+        // through a number he is typing -- a dead key with no visible cause. The
+        // Shell handles these in a capture-phase controller that yields to any
+        // Gtk::Editable, so the registry documents them without binding them,
+        // which is the case doc-only rows exist for.
+        check("s007: the arrow keys are documented but NOT wired -- an accel "
+              "ignores focus and would eat the arrows in the extent field",
+              arrow_rows == 8 && wired_arrows == 0,
+              std::to_string(arrow_rows) + " rows, " +
+              std::to_string(wired_arrows) + " wired");
+
+        // Left means the PAGE on the preview surface and the SIDE on the imposed
+        // one. Nothing in the accel table can do that, and nothing in the accel
+        // table has to know: a doc-only row carries no accel, so the collision
+        // rule never sees the shared chord at all.
+        const auto collisions = core::find_accel_collisions();
+        check("s007: two surfaces documenting the same arrow leaves the accel "
+              "table clean, because a documented key is not an accelerator",
+              collisions.empty(),
+              collisions.empty() ? "clean" : collisions.front());
+
+        check("s007: both surfaces document all four arrows, so the reference "
+              "cannot describe one page's arrows and stay quiet about the other's",
+              preview == 4 && imposed == 4);
+
+        // The display the shortcuts window renders. Glyphs, not key names --
+        // the doc-only rows go through format_accel like everything else, so
+        // there is still one place that turns a chord into glyphs.
+        check("s007: the arrows render as glyphs in the reference, Alt included",
+              core::format_accel("Left")       == "\u2190" &&
+              core::format_accel("<Alt>Right") == "Alt+\u2192",
+              core::format_accel("<Alt>Right"));
+
+        // ── s008: the five project verbs are IN the registry ─────────────────
+        // The gap this pins was a whole requirement's worth of menu rows that
+        // no accelerator reached and the shortcuts window never mentioned. The
+        // registry is the single list -- absent from it is absent twice, and
+        // the second absence is the one that answers "can I even save this?"
+        // with silence. Named one by one rather than counted, because a count
+        // passes the day someone adds a sixth verb and forgets a row.
+        {
+            const char* kVerbs[] = {
+                "win.project-new", "win.project-open", "win.project-save",
+                "win.project-export", "win.project-close",
+            };
+            std::string missing;
+            for (const char* verb : kVerbs) {
+                bool found = false;
+                for (const auto& s : core::shortcut_registry())
+                    if (s.action == verb && !s.accels.empty()) { found = true; break; }
+                if (!found) missing += std::string(missing.empty() ? "" : ", ") + verb;
+            }
+            check("s008: every project verb carries a registry row and an accel "
+                  "-- a menu item nothing can reach from the keyboard and the "
+                  "reference does not list reads as a feature that is not there",
+                  missing.empty(),
+                  missing.empty() ? "5 verbs bound" : "unbound: " + missing);
+        }
+    }
+
+
+    // ── s007: the exporter -- requirement 6, the signatures as files ─────────
+    //
+    // These tests read the WRITTEN FILE back. That is the point of putting the
+    // exporter in its own library rather than beside Shell: "export_signatures
+    // returned ok" is worth very little, and "the six numbers in the content
+    // stream are the six numbers core::Placement computed" is the milestone's
+    // gate stated as an assertion. s006's chunk 3 had Scott's eye as its only
+    // evidence because the logic sat where the harness could not reach; this is
+    // the same milestone declining to repeat that.
+    {
+        namespace xp = quire::exporter;
+        const auto tmp =
+            std::filesystem::temp_directory_path() / "quire_selftest_export";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        std::filesystem::create_directories(tmp, ec);
+
+        // A source document, built here rather than shipped as a fixture. A
+        // checked-in PDF is a binary whose contents nobody re-reads; a page box
+        // written three lines above the assertion that depends on it cannot
+        // drift away from it.
+        auto make_source = [](const std::string& path, int npages,
+                              double llx, double lly, double bw, double bh) {
+            QPDF q;
+            q.emptyPDF();
+            for (int i = 0; i < npages; ++i) {
+                QPDFObjectHandle page = QPDFObjectHandle::newDictionary();
+                page.replaceKey("/Type", QPDFObjectHandle::newName("/Page"));
+                page.replaceKey("/MediaBox",
+                                QPDFObjectHandle::newFromRectangle(
+                                    QPDFObjectHandle::Rectangle(
+                                        llx, lly, llx + bw, lly + bh)));
+                page.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
+                // Something on it. A page that draws nothing is not a page the
+                // exporter would ever be handed.
+                page.replaceKey("/Contents",
+                                QPDFObjectHandle::newStream(
+                                    &q, "q 0 0 0 rg 10 10 20 20 re f Q\n"));
+                q.addPage(q.makeIndirectObject(page), false);
+            }
+            QPDFWriter wr(q, path.c_str());
+            wr.setStaticID(true);
+            wr.write();
+        };
+
+        auto page_streams = [](const std::string& path) {
+            std::vector<std::string> out;
+            QPDF q;
+            q.processFile(path.c_str());
+            for (auto ph : QPDFPageDocumentHelper(q).getAllPages()) {
+                Pl_Buffer buf("c");
+                ph.pipePageContents(&buf);
+                auto b = buf.getBufferSharedPointer();
+                out.emplace_back(reinterpret_cast<const char*>(b->getBuffer()),
+                                 b->getSize());
+            }
+            return out;
+        };
+
+        auto tokens_of = [](const std::string& content) {
+            std::vector<std::string> t;
+            std::istringstream is(content);
+            std::string w;
+            while (is >> w) t.push_back(w);
+            return t;
+        };
+
+        // Every `cm` in a content stream, as its six numbers.
+        auto matrices_in = [&](const std::string& content) {
+            std::vector<std::array<double, 6>> ms;
+            const auto t = tokens_of(content);
+            for (std::size_t i = 6; i < t.size(); ++i) {
+                if (t[i] != "cm") continue;
+                std::array<double, 6> m{};
+                bool good = true;
+                for (int j = 0; j < 6; ++j) {
+                    try {
+                        std::size_t pos = 0;
+                        m[static_cast<std::size_t>(j)] =
+                            std::stod(t[i - 6 + static_cast<std::size_t>(j)], &pos);
+                        if (pos != t[i - 6 + static_cast<std::size_t>(j)].size())
+                            good = false;
+                    } catch (...) { good = false; }
+                }
+                if (good) ms.push_back(m);
+            }
+            return ms;
+        };
+
+        auto media_box_of = [](const std::string& path, int index,
+                               double& w, double& h) {
+            QPDF q;
+            q.processFile(path.c_str());
+            auto pages = QPDFPageDocumentHelper(q).getAllPages();
+            if (index < 0 || index >= static_cast<int>(pages.size())) return false;
+            const auto r = pages[static_cast<std::size_t>(index)]
+                               .getMediaBox(false).getArrayAsRectangle();
+            w = r.urx - r.llx;
+            h = r.ury - r.lly;
+            return true;
+        };
+
+        // ── The name a signature gets ────────────────────────────────────────
+        check("s007 export: the file name pads to the count, so 13 gatherings "
+              "sort correctly in a file manager",
+              core::signature_filename("book", 7, 13)  == "book-sig07.pdf" &&
+              core::signature_filename("book", 13, 13) == "book-sig13.pdf",
+              core::signature_filename("book", 7, 13));
+        check("s007 export: a hundred-signature book widens rather than "
+              "colliding at sig99",
+              core::signature_filename("m", 7, 120) == "m-sig007.pdf",
+              core::signature_filename("m", 7, 120));
+
+        // ── A book, imposed, exported, and read back ─────────────────────────
+        core::Paper paper;
+        paper.name       = "test letter short grain";
+        paper.width_pt   = 612.0;
+        paper.height_pt  = 792.0;
+        paper.grain      = core::Grain::Short;
+        paper.caliper_pt = 0.0;              // unmeasured: no creep, honestly
+
+        core::Press press;
+        press.name          = "test text press";
+        press.duplex        = true;
+        press.max_width_pt  = 612.0;
+        press.max_height_pt = 792.0;
+
+        core::ImposeOptions io;
+        io.source_width_pt  = 396.0;
+        io.source_height_pt = 612.0;
+
+        const auto plan32 = core::build_plan({16, 16}, 32);
+        const auto book32 = core::impose(plan32, paper, press, io);
+
+        const std::string src32 = (tmp / "src32.pdf").string();
+        make_source(src32, 32, 0.0, 0.0, 396.0, 612.0);
+
+        xp::ExportOptions o;
+        o.source_pdf = src32;
+        o.out_dir    = (tmp / "book32").string();
+        o.basename   = "book";
+        const auto r32 = xp::export_signatures(book32, o);
+
+        check("s007 export: two gatherings become two files, eight sides each, "
+              "every page placed and nothing blank",
+              r32.ok && r32.file_count() == 2 &&
+              r32.files[0].sides == 8 && r32.files[1].sides == 8 &&
+              r32.total_placed == 32 && r32.total_blanks == 0,
+              r32.ok ? r32.summary() : r32.error);
+
+        check("s007 export: the second file is named for its gathering, not "
+              "for its position in the export",
+              r32.file_count() == 2 &&
+              std::filesystem::path(r32.files[1].path).filename().string()
+                  == "book-sig02.pdf",
+              r32.file_count() == 2
+                  ? std::filesystem::path(r32.files[1].path).filename().string()
+                  : "-");
+
+        const bool wrote32 =
+            r32.ok && std::filesystem::exists(r32.files[0].path);
+        double mw = 0.0, mh = 0.0;
+        const bool got_box =
+            wrote32 && media_box_of(r32.files[0].path, 0, mw, mh);
+        check("s007 export: the written page IS the sheet -- 11x8.5 landscape, "
+              "at size, because nothing here scales anything",
+              got_box && std::fabs(mw - 792.0) < 0.01 &&
+              std::fabs(mh - 612.0) < 0.01,
+              std::to_string(mw) + "x" + std::to_string(mh));
+
+        // ── THE GATE ─────────────────────────────────────────────────────────
+        // Preview and export share the math. Not "the exporter compiles against
+        // core" -- the numbers on the page, read back off the file, are the
+        // numbers the imposed-sheet view drew from.
+        {
+            const auto streams = wrote32 ? page_streams(r32.files[0].path)
+                                         : std::vector<std::string>{};
+            bool all_match = streams.size() == 8;
+            std::string first_bad;
+            for (std::size_t i = 0; i < streams.size() && all_match; ++i) {
+                const auto& sheet = book32.sheets[i];
+                const auto ms = matrices_in(streams[i]);
+                std::vector<const core::Placement*> want;
+                for (const core::Placement* p : {&sheet.left, &sheet.right})
+                    if (!p->padding) want.push_back(p);
+                if (ms.size() != want.size()) {
+                    all_match = false;
+                    first_bad = "side " + std::to_string(i) + ": " +
+                                std::to_string(ms.size()) + " matrices for " +
+                                std::to_string(want.size()) + " pages";
+                    break;
+                }
+                for (std::size_t k = 0; k < want.size(); ++k) {
+                    const core::Matrix2D expect =
+                        want[k]->matrix().then(sheet.press_matrix);
+                    const auto& m = ms[k];
+                    if (std::fabs(m[0] - expect.a) > 1e-4 ||
+                        std::fabs(m[1] - expect.b) > 1e-4 ||
+                        std::fabs(m[2] - expect.c) > 1e-4 ||
+                        std::fabs(m[3] - expect.d) > 1e-4 ||
+                        std::fabs(m[4] - expect.e) > 1e-4 ||
+                        std::fabs(m[5] - expect.f) > 1e-4) {
+                        all_match = false;
+                        first_bad = "side " + std::to_string(i) + " slot " +
+                                    std::to_string(k) + ": e=" +
+                                    std::to_string(m[4]) + " want " +
+                                    std::to_string(expect.e);
+                        break;
+                    }
+                }
+            }
+            check("s007 export THE GATE: every cm on the page is the six numbers "
+                  "core computed -- the export cannot drift from the preview "
+                  "because it does no arithmetic of its own",
+                  all_match, all_match ? "8 sides verified" : first_bad);
+        }
+
+        // ── Nothing is scaled, and nothing else is on the sheet ──────────────
+        {
+            const auto streams = wrote32 ? page_streams(r32.files[0].path)
+                                         : std::vector<std::string>{};
+            bool pure = !streams.empty();
+            for (const auto& s : streams)
+                for (const auto& m : matrices_in(s))
+                    if (std::fabs(std::fabs(m[0]) - 1.0) > 1e-9 ||
+                        std::fabs(std::fabs(m[3]) - 1.0) > 1e-9 ||
+                        std::fabs(m[1]) > 1e-9 || std::fabs(m[2]) > 1e-9)
+                        pure = false;
+            check("s007 export: every matrix is a translation or a half turn -- "
+                  "no scale factor can reach the paper, which is the one thing "
+                  "separating Quire from pdfbook2",
+                  pure);
+
+            // ARCHITECTURE: the export carries nothing but pages. A printed
+            // trim line is not an aid, it is a constraint -- it spends the slop
+            // the binder needs to leave adjustable. So the page's own content
+            // stream is q / cm / Do / Q and numbers, and nothing else.
+            bool bare = !streams.empty();
+            std::string stray;
+            for (const auto& s : streams) {
+                for (const auto& t : tokens_of(s)) {
+                    if (t == "q" || t == "Q" || t == "cm" || t == "Do") continue;
+                    if (!t.empty() && t[0] == '/') continue;
+                    try { std::size_t pos = 0; (void)std::stod(t, &pos);
+                          if (pos == t.size()) continue; } catch (...) {}
+                    bare = false;
+                    if (stray.empty()) stray = t;
+                }
+            }
+            check("s007 export: no crop marks, no fold line, no slot numbers -- "
+                  "the sheet carries pages and nothing else",
+                  bare, bare ? "q/cm/Do/Q only" : "stray operator: " + stray);
+
+            // ── The turn, read off the paper (s008) ─────────────────────────
+            // The block above proves no matrix scales; this one proves WHICH
+            // sides turn. It has to reach the file: `press_matrix` being right
+            // in the model and the exporter composing it onto the wrong side
+            // are two different bugs, and only the written stream separates
+            // them. On a Turned press the fronts must still read a == d == +1
+            // (pure translation) and the backs a == d == -1 (half turn). The
+            // s007 build wrote -1 on all eight sides, which is every front page
+            // upside down on the paper -- and no test above could see it,
+            // because they all compare the file against the same model.
+            core::Press turned_press = press;
+            turned_press.back_turn   = core::DuplexBack::Turned;
+            const auto book_t = core::impose(plan32, paper, turned_press, io);
+
+            xp::ExportOptions ot = o;
+            ot.out_dir = (tmp / "book32_turned").string();
+            const auto rt = xp::export_signatures(book_t, ot);
+
+            const auto tstreams = rt.ok && !rt.files.empty()
+                                      ? page_streams(rt.files[0].path)
+                                      : std::vector<std::string>{};
+            bool turn_right = tstreams.size() == 8;
+            std::string bad_side;
+            for (std::size_t i = 0; i < tstreams.size() && turn_right; ++i) {
+                // Sides alternate front, back, front, back from sheet 0.
+                const double want = (i % 2 == 0) ? 1.0 : -1.0;
+                for (const auto& m : matrices_in(tstreams[i])) {
+                    if (std::fabs(m[0] - want) > 1e-9 ||
+                        std::fabs(m[3] - want) > 1e-9) {
+                        turn_right = false;
+                        bad_side   = "side " + std::to_string(i) + " a=" +
+                                   std::to_string(m[0]) + " d=" +
+                                   std::to_string(m[3]) + ", wanted " +
+                                   std::to_string(want);
+                        break;
+                    }
+                }
+            }
+            check("s008 export: on a Turned press the half turn reaches the "
+                  "BACK sides only -- a front pre-compensated for a turn that "
+                  "has not happened yet prints upside down",
+                  turn_right,
+                  turn_right ? "8 sides verified" : bad_side);
+        }
+
+        // ── A page box that does not start at the origin ─────────────────────
+        // The bug this pins was real and was caught by the FIRST export of the
+        // real fixture: a form XObject is a stream, and reading /BBox off the
+        // handle instead of off its dictionary returned null. The bbox read as
+        // (0,0), which is right for most documents and silently wrong for any
+        // typesetter whose media box starts anywhere else -- every page would
+        // have landed offset by however far that was.
+        {
+            const std::string src_off = (tmp / "src_offset.pdf").string();
+            make_source(src_off, 16, 20.0, 30.0, 396.0, 612.0);
+            const auto plan16 = core::build_plan({16}, 16);
+            const auto book16 = core::impose(plan16, paper, press, io);
+
+            xp::ExportOptions oo;
+            oo.source_pdf = src_off;
+            oo.out_dir    = (tmp / "offset").string();
+            oo.basename   = "off";
+            const auto ro = xp::export_signatures(book16, oo);
+
+            const auto streams = ro.ok ? page_streams(ro.files[0].path)
+                                       : std::vector<std::string>{};
+            bool placed_right = !streams.empty();
+            std::string detail;
+            if (!streams.empty()) {
+                const auto ms = matrices_in(streams[0]);
+                const auto& sheet = book16.sheets[0];
+                if (ms.size() != 2) {
+                    placed_right = false;
+                } else {
+                    // The placement says where the PAGE goes; the box's own
+                    // lower-left is subtracted so it goes there.
+                    placed_right =
+                        std::fabs(ms[0][4] - (sheet.left.x_pt  - 20.0)) < 1e-4 &&
+                        std::fabs(ms[0][5] - (sheet.left.y_pt  - 30.0)) < 1e-4 &&
+                        std::fabs(ms[1][4] - (sheet.right.x_pt - 20.0)) < 1e-4;
+                    detail = "e=" + std::to_string(ms[0][4]);
+                }
+            }
+            check("s007 export: a source page whose media box starts at (20,30) "
+                  "still lands where the placement says, not 20pt further right",
+                  placed_right, detail);
+
+            check("s007 export: the source box is measured off the file rather "
+                  "than trusted from the caller -- evidence, and the same "
+                  "report-don't-correct as an unmeasured caliper",
+                  ro.ok && std::fabs(ro.source_width_pt - 396.0) < 0.01 &&
+                  !ro.source_box_varies,
+                  std::to_string(ro.source_width_pt));
+        }
+
+        // ── Padding: a slot Quire invented ──────────────────────────────────
+        {
+            const auto plan_pad = core::build_plan({16, 16}, 20);
+            const auto book_pad = core::impose(plan_pad, paper, press, io);
+            const std::string src20 = (tmp / "src20.pdf").string();
+            make_source(src20, 20, 0.0, 0.0, 396.0, 612.0);
+
+            xp::ExportOptions op;
+            op.source_pdf = src20;
+            op.out_dir    = (tmp / "pad").string();
+            op.basename   = "pad";
+            const auto rp = xp::export_signatures(book_pad, op);
+
+            check("s007 export: twelve invented pages are twelve blanks, and "
+                  "the twenty real ones all land",
+                  rp.ok && rp.total_blanks == 12 && rp.total_placed == 20,
+                  rp.ok ? rp.summary() : rp.error);
+
+            // A side whose two slots are both padding is STILL WRITTEN. The
+            // sheet still goes through the press; a duplex stream with a hole
+            // in it would back the wrong pages up for the rest of the run.
+            check("s007 export: a wholly blank side is still a page in the "
+                  "file, because the press still eats the sheet",
+                  rp.ok && rp.total_sides == 16 &&
+                  rp.files[1].sides == 8 && rp.files[1].placed < 8,
+                  rp.ok ? std::to_string(rp.total_sides) + " sides" : rp.error);
+        }
+
+        // ── Pre-flight: a plan that outruns its manuscript ───────────────────
+        {
+            const std::string src_short = (tmp / "src_short.pdf").string();
+            make_source(src_short, 20, 0.0, 0.0, 396.0, 612.0);
+            const auto plan32b = core::build_plan({16, 16}, 32);  // 32 REAL pages
+            const auto book32b = core::impose(plan32b, paper, press, io);
+
+            xp::ExportOptions os;
+            os.source_pdf = src_short;
+            os.out_dir    = (tmp / "shortfall").string();
+            os.basename   = "short";
+            const auto rs = xp::export_signatures(book32b, os);
+
+            const bool nothing_written =
+                !std::filesystem::exists(os.out_dir) ||
+                std::filesystem::is_empty(os.out_dir);
+
+            check("s007 export: a plan referencing pages the manuscript does "
+                  "not have REFUSES and names the page, rather than emitting a "
+                  "blank that would look like a finished run",
+                  !rs.ok && rs.error.find("21") != std::string::npos,
+                  rs.error);
+            check("s007 export: the refusal happens before the first file is "
+                  "opened, so there is no half-filled folder to mistake for a "
+                  "completed export",
+                  nothing_written);
+        }
+
+        // ── One gathering, on its own -- which is what a reprint is ──────────
+        {
+            xp::ExportOptions o1;
+            o1.source_pdf      = src32;
+            o1.out_dir         = (tmp / "one").string();
+            o1.basename        = "book";
+            o1.signature_index = 1;
+            const auto r1 = xp::export_signatures(book32, o1);
+
+            check("s007 export: one signature exports alone and keeps its own "
+                  "number -- a misfeed at gathering 5 costs eight sheets, not "
+                  "the book",
+                  r1.ok && r1.file_count() == 1 && r1.files[0].sides == 8 &&
+                  std::filesystem::path(r1.files[0].path).filename().string()
+                      == "book-sig02.pdf",
+                  r1.ok ? r1.files[0].path : r1.error);
+
+            xp::ExportOptions o2 = o1;
+            o2.overwrite = false;
+            const auto r2 = xp::export_signatures(book32, o2);
+            check("s007 export: with overwrite off, an existing file is a "
+                  "refusal rather than a silent replacement",
+                  !r2.ok && r2.error.find("overwrite") != std::string::npos,
+                  r2.error);
+
+            xp::ExportOptions o3 = o1;
+            o3.signature_index = 9;
+            const auto r3 = xp::export_signatures(book32, o3);
+            check("s007 export: asking for a gathering the book does not have "
+                  "is an error, not an empty folder",
+                  !r3.ok, r3.error);
+        }
+
+        // ── The empty cases, refused rather than faulted ─────────────────────
+        {
+            core::ImposedBook nothing;
+            xp::ExportOptions on;
+            on.source_pdf = src32;
+            on.out_dir    = (tmp / "none").string();
+            const auto rn = xp::export_signatures(nothing, on);
+            check("s007 export: a book with no sheets refuses -- an empty "
+                  "folder would be the wrong way to say there is nothing to "
+                  "print",
+                  !rn.ok && !rn.error.empty(), rn.error);
+        }
+
+        std::filesystem::remove_all(tmp, ec);
+    }
+
+
+    // ── s007: the project file -- requirement 7, the book archived ───────────
+    //
+    // ARCHITECTURE's third complaint about the pdfbook2 workflow was that it
+    // does not REMEMBER. These tests are about what remembering costs: that a
+    // project embeds rather than references, that it refuses rather than
+    // guesses, and that what comes back out is enough to reproduce the sheets.
+    {
+        const auto tmp =
+            std::filesystem::temp_directory_path() / "quire_selftest_project";
+        std::error_code pec;
+        std::filesystem::remove_all(tmp, pec);
+        std::filesystem::create_directories(tmp, pec);
+
+        auto sample = [] {
+            core::Project p;
+            p.title       = "The Bright Hours";
+            p.notes       = "second impression";
+            p.created_on  = "2026-08-14";
+            p.modified_on = "2026-08-31";
+
+            p.source_pdf       = "manuscript.pdf";
+            p.source_pages     = 208;
+            p.source_width_pt  = 396.0;
+            p.source_height_pt = 612.0;
+
+            p.plan    = core::build_plan(std::vector<int>(13, 16), 208);
+            p.binding = core::BindingMethod::Sewn;
+
+            p.paper.name       = "Church Paper Ivory 24/60 lb bond/text";
+            p.paper.width_pt   = 612.0;
+            p.paper.height_pt  = 792.0;
+            p.paper.grain      = core::Grain::Short;
+            p.paper.caliper_pt = 0.288;      // a MEASURED ream, unlike the table
+            p.paper.weight     = "24/60 lb bond/text";
+
+            p.press.name                 = "text press";
+            p.press.duplex               = true;
+            p.press.max_width_pt         = 612.0;
+            p.press.max_height_pt        = 792.0;
+            p.press.back_offset.dx_pt    = 4.0;
+            p.press.back_turn            = core::DuplexBack::Turned;
+            p.press.calibrated_on        = "2026-08-02";
+            p.press.cartridge            = "third-party #7";
+            p.press.calibrated_cartridge = "third-party #7";
+
+            p.apply_creep        = true;
+            p.creep_threshold_pt = 1.5;
+            
+            p.basename           = "bright";
+            return p;
+        };
+
+        // ── The round trip ───────────────────────────────────────────────────
+        {
+            const core::Project a = sample();
+            core::Project b;
+            std::string err;
+            const bool ok = core::decode_project(core::encode_project(a), b, err);
+
+            const bool same_plan =
+                b.plan.signature_count() == 13 &&
+                b.plan.content_pages == 208 &&
+                b.plan.signatures.front().start_page == 1 &&
+                b.plan.signatures.back().start_page == 193 &&
+                b.plan.signatures.back().pages == 16;
+
+            check("s007 project: a book round-trips whole -- plan, binding, "
+                  "stock and press all come back as they went in",
+                  ok && same_plan &&
+                  b.title == a.title && b.notes == a.notes &&
+                  b.source_pdf == a.source_pdf &&
+                  b.source_pages == 208 &&
+                  b.binding == core::BindingMethod::Sewn &&
+                  b.basename == "bright",
+                  ok ? "round-tripped" : err);
+
+            // EMBEDDED, NOT REFERENCED. The shipped table's calipers are 0; a
+            // project that stored the stock by NAME would re-describe this book
+            // with a 0 caliper -- and creep would silently stop compensating
+            // for a run that was printed with it on.
+            check("s007 project: the stock is stored whole, so a measured "
+                  "caliper survives even though the shipped table's is 0",
+                  ok && std::fabs(b.paper.caliper_pt - 0.288) < 1e-9 &&
+                  b.paper.grain == core::Grain::Short &&
+                  b.paper.weight == "24/60 lb bond/text",
+                  std::to_string(b.paper.caliper_pt));
+
+            check("s007 project: the press is stored whole -- the offset, the "
+                  "turn and the cartridge it was read against, which is what "
+                  "makes the record readable two years later",
+                  ok && std::fabs(b.press.back_offset.dx_pt - 4.0) < 1e-9 &&
+                  b.press.back_turn == core::DuplexBack::Turned &&
+                  b.press.calibrated_cartridge == "third-party #7",
+                  b.press.calibrated_cartridge);
+        }
+
+        // ── The archive reproduces the sheets ────────────────────────────────
+        // The point of requirement 7 stated as an assertion: the stored facts
+        // ARE impose()'s argument list, so a project reopened two years later
+        // lays out the same book. Nothing about the placements is stored --
+        // storing them would be the same fact twice, with a way to disagree.
+        {
+            const core::Project a = sample();
+            core::Project b;
+            std::string err;
+            const bool ok = core::decode_project(core::encode_project(a), b, err);
+
+            core::ImposeOptions oa;
+            oa.source_width_pt    = a.source_width_pt;
+            oa.source_height_pt   = a.source_height_pt;
+            oa.apply_creep        = a.apply_creep;
+            oa.creep_threshold_pt = a.creep_threshold_pt;
+            core::ImposeOptions ob;
+            ob.source_width_pt    = b.source_width_pt;
+            ob.source_height_pt   = b.source_height_pt;
+            ob.apply_creep        = b.apply_creep;
+            ob.creep_threshold_pt = b.creep_threshold_pt;
+
+            const auto book_a = core::impose(a.plan, a.paper, a.press, oa);
+            const auto book_b = core::impose(b.plan, b.paper, b.press, ob);
+
+            bool identical = ok && book_a.side_count() == book_b.side_count() &&
+                             book_a.side_count() == 104;
+            for (std::size_t i = 0; i < book_a.sheets.size() && identical; ++i) {
+                const auto& x = book_a.sheets[i];
+                const auto& y = book_b.sheets[i];
+                if (x.left.page != y.left.page || x.right.page != y.right.page ||
+                    std::fabs(x.left.x_pt  - y.left.x_pt)  > 1e-9 ||
+                    std::fabs(x.right.x_pt - y.right.x_pt) > 1e-9 ||
+                    std::fabs(x.left.creep_shift_pt - y.left.creep_shift_pt) > 1e-9 ||
+                    x.pre_rotated != y.pre_rotated)
+                    identical = false;
+            }
+            check("s007 project: reopening the archive lays out the same book "
+                  "-- every page on every side lands where it landed, creep "
+                  "included, from stored facts alone",
+                  identical,
+                  identical ? std::to_string(book_b.side_count()) + " sides"
+                            : (ok ? "sheets differ" : err));
+        }
+
+        // ── Refusals, all of which are the same principle ────────────────────
+        {
+            core::Project got;
+            std::string err;
+
+            const bool r1 = core::decode_project("{ not json", got, err);
+            check("s007 project: an unparseable file is data loss and says so "
+                  "-- unlike the profile pump, there is no sensible seed for "
+                  "'the book Scott was working on'",
+                  !r1 && !err.empty(), err);
+
+            const bool r2 = core::decode_project(R"({"title":"x"})", got, err);
+            check("s007 project: a JSON file with no format stamp is not a "
+                  "project, rather than a project from before stamps existed",
+                  !r2 && err.find("format") != std::string::npos, err);
+
+            const bool r3 = core::decode_project(
+                R"({"format":99,"binding":"sewn","signatures":[]})", got, err);
+            check("s007 project: a file from a newer Quire refuses and names "
+                  "the version, instead of reading it with this build's meaning",
+                  !r3 && err.find("99") != std::string::npos, err);
+
+            // The one enum with no `Unknown` member, and therefore the one that
+            // has to refuse. Sewn is the SAFER guess -- it forbids 4pp
+            // gatherings -- and it is still a guess about which book this is.
+            core::Project coptic = sample();
+            std::string txt = core::encode_project(coptic);
+            const auto at = txt.find("\"sewn\"");
+            if (at != std::string::npos) txt.replace(at, 6, "\"coptic\"");
+            const bool r4 = core::decode_project(txt, got, err);
+            check("s007 project: an unknown binding method REFUSES rather than "
+                  "defaulting to sewn -- there is no Unknown member to fall to "
+                  "and the method decides which gathering sizes exist at all",
+                  !r4 && err.find("coptic") != std::string::npos, err);
+
+            const bool r5 = core::decode_project(
+                R"({"format":1,"binding":"sewn","content_pages":16,
+                    "signatures":[{"start_page":1,"pages":0}],
+                    "paper":{},"press":{}})", got, err);
+            check("s007 project: a gathering with no extent is a corrupt "
+                  "record, not a short one -- dropping it would shorten the "
+                  "book by exactly the pages nobody would go looking for",
+                  !r5 && err.find("extent") != std::string::npos, err);
+
+            const bool r6 = core::decode_project(
+                R"({"format":1,"binding":"sewn","signatures":[]})", got, err);
+            check("s007 project: a project with no stock record refuses -- the "
+                  "paper is not an optional detail of a printed book",
+                  !r6, err);
+        }
+
+        // ── An unrecognised enum INSIDE the embedded press ───────────────────
+        // The three-state discipline reaching through one pump into another:
+        // the project defers to decode_press, so it cannot be the place the
+        // discipline is quietly lost.
+        {
+            core::Project a = sample();
+            std::string txt = core::encode_project(a);
+            const auto at = txt.find("\"turned\"");
+            if (at != std::string::npos) txt.replace(at, 8, "\"sideways\"");
+            core::Project b;
+            std::string err;
+            const bool ok = core::decode_project(txt, b, err);
+            check("s007 project: an unrecognised turn inside the embedded press "
+                  "decodes to Unknown, never to a plausible Aligned",
+                  ok && b.press.back_turn == core::DuplexBack::Unknown,
+                  ok ? core::duplex_back_name(b.press.back_turn) : err);
+        }
+
+        // ── Is it still the length it was ───────────────────────────────────
+        {
+            core::Project p = sample();
+            check("s007 project: the extent check has three states, and 0 "
+                  "recorded reads as unknown rather than as a book that shrank "
+                  "to nothing",
+                  core::check_extent(p, 208) == core::ExtentCheck::Matches &&
+                  core::check_extent(p, 216) == core::ExtentCheck::Differs &&
+                  core::check_extent(p, 0)   == core::ExtentCheck::Unknown);
+            p.source_pages = 0;
+            check("s007 project: a project saved before the extent was recorded "
+                  "reports unknown, not a mismatch against every manuscript",
+                  core::check_extent(p, 208) == core::ExtentCheck::Unknown);
+        }
+
+        // ── Where the manuscript is ─────────────────────────────────────────
+        // Three states, and the middle one is why a relative path is stored: a
+        // project folder that has been moved or copied still knows its book.
+        {
+            const auto folder = tmp / "archive";
+            std::filesystem::create_directories(folder, pec);
+            const auto proj = (folder / "book.quire").string();
+            { std::ofstream m((folder / "manuscript.pdf").string()); m << "%PDF-1.4\n"; }
+
+            core::Project p = sample();
+            p.source_pdf = "manuscript.pdf";           // relative: the archive case
+            const auto rel = core::resolve_source(p, proj);
+            check("s007 project: a relative manuscript resolves against the "
+                  "PROJECT's folder and reads as found -- never against the "
+                  "working directory, where a like-named stray would be opened "
+                  "in place of the archive's own copy",
+                  rel.found() && rel.state == core::SourceState::Found,
+                  core::source_state_name(rel.state));
+
+            p.source_pdf = (folder / "manuscript.pdf").string();
+            const auto abs = core::resolve_source(p, proj);
+            check("s007 project: a manuscript exactly where the record says is "
+                  "reported as found, distinct from one merely recovered",
+                  abs.state == core::SourceState::Found,
+                  core::source_state_name(abs.state));
+
+            // The bug the state name exposed: a relative record must not be
+            // satisfied by a file that merely shares its name somewhere else.
+            {
+                const auto cwd = std::filesystem::current_path();
+                std::filesystem::current_path(tmp);
+                core::Project stray = p;
+                stray.source_pdf = "manuscript.pdf";
+                { std::ofstream d((tmp / "manuscript.pdf").string());
+                  d << "%PDF-1.4 decoy\n"; }
+                const auto found = core::resolve_source(stray, proj);
+                check("s007 project: a like-named file in the working directory "
+                      "does not satisfy the record -- the archive reads its own "
+                      "copy or says it is missing",
+                      found.state == core::SourceState::Found &&
+                      found.path.find("archive") != std::string::npos,
+                      found.path);
+                std::filesystem::current_path(cwd);
+            }
+
+            p.source_pdf = "/nowhere/at/all/manuscript.pdf";
+            const auto moved = core::resolve_source(p, proj);
+            check("s007 project: an absolute path whose file has moved but "
+                  "whose name sits beside the project reads as relocated, not "
+                  "as found -- it is not provably the same file",
+                  moved.state == core::SourceState::Relocated,
+                  core::source_state_name(moved.state));
+
+            p.source_pdf = "/nowhere/at/all/other.pdf";
+            const auto gone = core::resolve_source(p, proj);
+            check("s007 project: a manuscript that is genuinely gone says so",
+                  gone.state == core::SourceState::Missing && !gone.found());
+        }
+
+        // ── Problems: said, not fixed ───────────────────────────────────────
+        {
+            check("s007 project: a well-formed book has nothing to report",
+                  sample().problems().empty(),
+                  sample().problems().empty() ? "clean"
+                                              : sample().problems().front());
+
+            core::Project gap = sample();
+            gap.plan.signatures[4].start_page += 4;    // a hole in the book
+            check("s007 project: gatherings that do not tile the book from page "
+                  "1 are REPORTED -- those are pages that would print twice or "
+                  "not at all",
+                  !gap.problems().empty(),
+                  gap.problems().empty() ? "-" : gap.problems().front());
+
+            core::Project four = sample();
+            four.plan.signatures.push_back(core::Signature{209, 4});
+            four.plan.content_pages = 212;
+            // Named rather than merely counted: this plan still TILES the
+            // book, so a bare "problems() is not empty" would have passed on
+            // the contiguity rule and never exercised the binding constraint.
+            const auto four_said = four.problems();
+            check("s007 project: a 4pp gathering under sewn binding is "
+                  "reported, because the stations would tear out -- and it is "
+                  "reported, not deleted",
+                  four_said.size() == 1 &&
+                  four_said.front().find("too small for") != std::string::npos,
+                  four_said.empty() ? "-" : four_said.front());
+
+            core::Project big = sample();
+            big.paper.width_pt  = 864.0;   // 12x18 stock
+            big.paper.height_pt = 1296.0;
+            check("s007 project: stock the press cannot take is a line in the "
+                  "report rather than a refusal to open the book",
+                  !big.problems().empty(),
+                  big.problems().empty() ? "-" : big.problems().front());
+        }
+
+        // ── Through an actual file ──────────────────────────────────────────
+        {
+            const auto path = (tmp / "nested" / "book.quire").string();
+            core::Project a = sample();
+            std::string err;
+            const bool saved = core::save_project(path, a, err);
+            core::Project b;
+            const bool loaded = saved && core::load_project(path, b, err);
+            check("s007 project: save creates the folder it is asked for and "
+                  "load reads it back",
+                  saved && loaded && b.title == a.title &&
+                  b.plan.signature_count() == 13,
+                  err.empty() ? "saved and loaded" : err);
+
+            core::Project c;
+            const bool missing =
+                core::load_project((tmp / "no-such.quire").string(), c, err);
+            check("s007 project: 'there is no file' and 'the file is not a "
+                  "project' are different messages, because they send Scott to "
+                  "different places",
+                  !missing && err.find("cannot open") != std::string::npos, err);
+        }
+
+        std::filesystem::remove_all(tmp, pec);
+    }
+
+
+    // ── s007: the project FOLDER -- Scott's, and the point of requirement 7 ──
+    //
+    // A lone project file that points at a manuscript is an archive only for as
+    // long as nothing else moves, and two years is exactly long enough for the
+    // pointer to rot. These tests are about the property that replaces it: the
+    // folder rebuilds the book with nothing outside it.
+    {
+        namespace xp = quire::exporter;
+        const auto tmp =
+            std::filesystem::temp_directory_path() / "quire_selftest_folder";
+        std::error_code fec;
+        std::filesystem::remove_all(tmp, fec);
+        std::filesystem::create_directories(tmp, fec);
+
+        // A manuscript sitting somewhere else entirely -- which is where
+        // Scott's actually is when he starts a book.
+        const auto elsewhere = tmp / "Documents" / "drafts";
+        std::filesystem::create_directories(elsewhere, fec);
+        const auto manuscript = (elsewhere / "bright-hours-v3.pdf").string();
+
+        auto make_pdf = [](const std::string& path, int npages) {
+            QPDF q;
+            q.emptyPDF();
+            for (int i = 0; i < npages; ++i) {
+                QPDFObjectHandle page = QPDFObjectHandle::newDictionary();
+                page.replaceKey("/Type", QPDFObjectHandle::newName("/Page"));
+                page.replaceKey("/MediaBox", QPDFObjectHandle::newFromRectangle(
+                    QPDFObjectHandle::Rectangle(0.0, 0.0, 396.0, 612.0)));
+                page.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
+                page.replaceKey("/Contents", QPDFObjectHandle::newStream(
+                    &q, "q 0 0 0 rg 10 10 20 20 re f Q\n"));
+                q.addPage(q.makeIndirectObject(page), false);
+            }
+            QPDFWriter wr(q, path.c_str());
+            wr.setStaticID(true);
+            wr.write();
+        };
+        make_pdf(manuscript, 32);
+
+        core::Project p;
+        p.title             = "The Bright Hours";
+        p.created_on        = "2026-08-31";
+        p.source_pages      = 32;
+        p.source_width_pt   = 396.0;
+        p.source_height_pt  = 612.0;
+        p.plan              = core::build_plan({16, 16}, 32);
+        p.binding           = core::BindingMethod::Sewn;
+        p.paper.name        = "Church Paper Ivory 24/60 lb bond/text";
+        p.paper.width_pt    = 612.0;
+        p.paper.height_pt   = 792.0;
+        p.paper.grain       = core::Grain::Short;
+        p.press.name        = "text press";
+        p.press.duplex      = true;
+        p.press.max_width_pt  = 612.0;
+        p.press.max_height_pt = 792.0;
+
+        const auto folder = (tmp / "The Bright Hours").string();
+        std::string err;
+        const bool made = core::create_project(folder, p, manuscript, err);
+
+        const auto L = core::layout_for(folder, p);
+        check("s007 folder: creating a project copies the manuscript IN, so the "
+              "archive holds its own pages rather than a path to somebody "
+              "else's disk",
+              made && std::filesystem::is_regular_file(L.manuscript) &&
+              std::filesystem::file_size(L.manuscript) ==
+                  std::filesystem::file_size(manuscript),
+              made ? L.manuscript : err);
+
+        check("s007 folder: the copy keeps the manuscript's own name, and the "
+              "record points at it RELATIVELY -- which is the whole reason the "
+              "folder can be moved",
+              made && p.source_pdf == "bright-hours-v3.pdf" &&
+              !std::filesystem::path(p.source_pdf).is_absolute(),
+              p.source_pdf);
+
+        check("s007 folder: where it came from is recorded as provenance, and "
+              "is an absolute path precisely because nothing ever resolves "
+              "against it",
+              made && !p.source_origin.empty() &&
+              std::filesystem::path(p.source_origin).is_absolute() &&
+              p.source_origin != p.source_pdf,
+              p.source_origin);
+
+        check("s007 folder: the basename defaults from the manuscript, so the "
+              "printed files are named after the book rather than after a "
+              "field Scott had to fill in",
+              made && p.basename == "bright-hours-v3", p.basename);
+
+        check("s007 folder: the record has a FIXED name inside the folder, so "
+              "opening a project is 'point at a folder' with nothing to "
+              "disambiguate",
+              std::filesystem::is_regular_file(L.project_file) &&
+              std::filesystem::path(L.project_file).filename().string()
+                  == "project.quire");
+
+        // ── Not printed yet is not incomplete ────────────────────────────────
+        {
+            core::Project reopened;
+            const bool ok = core::open_project(folder, reopened, err);
+            const auto a = core::audit_project(folder, reopened);
+            check("s007 folder: a fresh project is REBUILDABLE but not PRINTED "
+                  "-- missing signature PDFs are output, not a broken archive",
+                  ok && a.rebuildable() && !a.printed() &&
+                  a.signatures_expected == 2 && a.signatures_present == 0 &&
+                  a.signatures_missing.size() == 2,
+                  ok ? a.line() : err);
+        }
+
+        // ── s008: the empty project, and the state that says so ─────────────
+        // Scott's model. New names a folder and lays out the structure; the
+        // book goes in later, on the first Save. That makes "this project has
+        // no manuscript" an ORDINARY state, and the whole risk is that it gets
+        // reported as the fault state next door -- greeting a correctly-made
+        // project with "the manuscript is missing, this archive cannot rebuild
+        // the book" in bold.
+        {
+            const auto empty_folder = (tmp / "Empty Book").string();
+            core::Project e;
+            e.title      = "Empty Book";
+            e.created_on = "2026-09-06";
+            std::string eerr;
+
+            const bool made_empty =
+                core::create_project(empty_folder, e, std::string(), eerr);
+            check("s008 folder: New makes a project with no manuscript -- an "
+                  "empty folder is a legitimate outcome, not a refusal",
+                  made_empty && e.source_pdf.empty(),
+                  made_empty ? "created" : eerr);
+
+            const auto EL = core::layout_for(empty_folder, e);
+            check("s008 folder: the structure is there even with no book in it "
+                  "-- the record and the signatures folder are what New lays out",
+                  std::filesystem::is_regular_file(EL.project_file) &&
+                  std::filesystem::is_directory(EL.signatures_dir));
+
+            const auto eloc = core::resolve_source(e, EL.project_file);
+            check("s008 folder: an unnamed manuscript is Unset, not Missing -- "
+                  "a project that has not been given a book has not lost one",
+                  eloc.state == core::SourceState::Unset && !eloc.found(),
+                  core::source_state_name(eloc.state));
+
+            const auto eaudit = core::audit_project(empty_folder, e);
+            check("s008 folder: the audit says what is true rather than what is "
+                  "wrong -- no manuscript YET, and not rebuildable because "
+                  "there is nothing yet to rebuild",
+                  !eaudit.rebuildable() &&
+                  eaudit.manuscript == core::SourceState::Unset &&
+                  eaudit.line().find("no manuscript yet") != std::string::npos,
+                  eaudit.line());
+
+            // The two absences must not collapse into one. A record that NAMES
+            // a manuscript which is not on disk is a broken archive and has to
+            // keep reading as one.
+            core::Project lost = e;
+            lost.source_pdf = "gone.pdf";
+            const auto lloc = core::resolve_source(lost, EL.project_file);
+            check("s008 folder: a NAMED manuscript that is not there is still "
+                  "Missing -- the new state did not swallow the fault it sits "
+                  "beside",
+                  lloc.state == core::SourceState::Missing && !lloc.found(),
+                  core::source_state_name(lloc.state));
+
+            // ── The first Save: adopt a book into the empty folder ──────────
+            const bool adopted =
+                core::adopt_manuscript(empty_folder, e, manuscript, eerr) &&
+                core::save_project(EL.project_file, e, eerr);
+            const auto EL2 = core::layout_for(empty_folder, e);
+            check("s008 folder: Save puts the manuscript in -- copied into the "
+                  "folder, named in the record, and the folder can rebuild the "
+                  "book from that moment on",
+                  adopted && std::filesystem::is_regular_file(EL2.manuscript) &&
+                  std::filesystem::file_size(EL2.manuscript) ==
+                      std::filesystem::file_size(manuscript),
+                  adopted ? e.source_pdf : eerr);
+
+            const auto after = core::audit_project(empty_folder, e);
+            check("s008 folder: adopting flips the verdict -- Unset to Found, "
+                  "and not-rebuildable to rebuildable",
+                  after.manuscript == core::SourceState::Found &&
+                  after.rebuildable(),
+                  core::source_state_name(after.manuscript));
+
+            core::Project reread;
+            const bool reopened =
+                core::open_project(empty_folder, reread, eerr);
+            check("s008 folder: an adopted project reopens as an ordinary one, "
+                  "carrying the provenance of the file it was handed",
+                  reopened && reread.source_pdf == e.source_pdf &&
+                  std::filesystem::path(reread.source_origin).is_absolute(),
+                  reopened ? reread.source_origin : eerr);
+        }
+
+        // ── The folder rebuilds the book, end to end ─────────────────────────
+        // Open the folder, impose from the stored facts, export into the
+        // folder's own signatures directory, and audit. Nothing outside the
+        // folder is touched after create_project returns.
+        {
+            core::Project r;
+            const bool opened = core::open_project(folder, r, err);
+            const auto RL = core::layout_for(folder, r);
+            const auto src = core::resolve_source(r, RL.project_file);
+
+            core::ImposeOptions io;
+            io.source_width_pt    = r.source_width_pt;
+            io.source_height_pt   = r.source_height_pt;
+            io.apply_creep        = r.apply_creep;
+            io.creep_threshold_pt = r.creep_threshold_pt;
+            const auto book = core::impose(r.plan, r.paper, r.press, io);
+
+            xp::ExportOptions eo;
+            eo.source_pdf = src.path;
+            eo.out_dir    = RL.signatures_dir;
+            eo.basename   = r.basename;
+            const auto ex = xp::export_signatures(book, eo);
+
+            const auto a = core::audit_project(folder, r);
+            check("s007 folder: the folder rebuilds the book with nothing "
+                  "outside it -- open, impose from the record, export from the "
+                  "copied manuscript, and every gathering is on disk",
+                  opened && src.found() && ex.ok && a.printed() &&
+                  a.signatures_present == 2 && a.signatures_missing.empty(),
+                  ex.ok ? a.line() : (err.empty() ? ex.error : err));
+
+            check("s007 folder: the exporter's names and the audit's names come "
+                  "from the same function, so a printed project cannot report "
+                  "itself unprinted",
+                  ex.ok && ex.file_count() == 2 &&
+                  std::filesystem::path(ex.files[0].path).filename().string()
+                      == core::signature_filename(r.basename, 1, 2),
+                  ex.ok ? std::filesystem::path(ex.files[0].path)
+                              .filename().string() : ex.error);
+        }
+
+        // ── Moving the folder ────────────────────────────────────────────────
+        // The property the copy was bought for. Move the archive somewhere the
+        // original manuscript is not, and it still finds its own pages.
+        {
+            const auto moved = (tmp / "backup" / "The Bright Hours").string();
+            std::filesystem::create_directories(
+                std::filesystem::path(moved).parent_path(), fec);
+            std::filesystem::rename(folder, moved, fec);
+            std::filesystem::remove_all(elsewhere, fec);   // the original, gone
+
+            core::Project r;
+            const bool ok = core::open_project(moved, r, err);
+            const auto RL = core::layout_for(moved, r);
+            const auto src = core::resolve_source(r, RL.project_file);
+            const auto a = core::audit_project(moved, r);
+
+            check("s007 folder: move the archive and delete the original, and "
+                  "the book still opens -- which is the property a stored path "
+                  "cannot have and is why the pages are copied",
+                  ok && src.found() && a.rebuildable() && a.printed(),
+                  ok ? a.line() : err);
+
+            check("s007 folder: the provenance still names where it came from "
+                  "even though that file is gone, because it was never the way "
+                  "back to the pages",
+                  ok && r.source_origin.find("bright-hours-v3.pdf")
+                            != std::string::npos,
+                  r.source_origin);
+        }
+
+        // ── Refusals ─────────────────────────────────────────────────────────
+        {
+            const auto occupied = (tmp / "backup" / "The Bright Hours").string();
+            core::Project other;
+            other.plan = core::build_plan({16}, 16);
+            const auto second = (tmp / "second.pdf").string();
+            make_pdf(second, 16);
+            const bool adopted =
+                core::create_project(occupied, other, second, err);
+            check("s007 folder: creating a project in a folder that already "
+                  "holds one REFUSES -- adopting it is how one book's "
+                  "signatures end up in another book's archive",
+                  !adopted && err.find("already") != std::string::npos, err);
+
+            core::Project nope;
+            const bool no_src = core::create_project(
+                (tmp / "empty").string(), nope, (tmp / "not-there.pdf").string(),
+                err);
+            check("s007 folder: a manuscript that is not there is a refusal, "
+                  "not an empty folder that looks like a started project",
+                  !no_src && !std::filesystem::exists(tmp / "empty" /
+                                                      "project.quire"),
+                  err);
+
+            core::Project gone;
+            const bool absent =
+                core::open_project((tmp / "no-such-folder").string(), gone, err);
+            check("s007 folder: opening a folder with no record says so rather "
+                  "than handing back an empty book",
+                  !absent && !err.empty(), err);
+        }
+
+        // ── The layout refuses to be talked outside the folder ───────────────
+        {
+            core::Project sneaky;
+            sneaky.source_pdf = "../../etc/passwd";
+            const auto SL = core::layout_for("/tmp/proj", sneaky);
+            check("s007 folder: a hand-edited record cannot point the "
+                  "manuscript outside the project -- the layout takes the "
+                  "filename, because self-contained is not negotiable",
+                  SL.manuscript == "/tmp/proj/passwd", SL.manuscript);
+        }
+
+        std::filesystem::remove_all(tmp, fec);
     }
 
     std::cout << "-----------------------------------------------\n";

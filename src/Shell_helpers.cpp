@@ -11,6 +11,7 @@
 #include "core/Press.hpp"
 
 #include <gtkmm/label.h>
+#include <gtkmm/alertdialog.h>
 #include <giomm/menuitem.h>
 #include <glibmm/markup.h>
 #include <glibmm/miscutils.h>
@@ -81,19 +82,23 @@ void Shell::rebuild_recents_page() {  // helper: repaint the live list page
     while (auto* row = m_recents_list.get_row_at_index(0))
         m_recents_list.remove(*row);
 
-    if (m_recents.empty()) {
-        auto* empty = Gtk::make_managed<Gtk::Label>("(nothing remembered yet)");
-        empty->set_xalign(0.0f);
-        empty->set_margin(12);
-        m_recents_list.append(*empty);
-        return;
-    }
+    // s009: the list sits on the empty page, so with nothing remembered it
+    // says nothing at all rather than announcing an absence to a first run.
+    m_recents_page.set_visible(!m_recents.empty());
     for (const auto& p : m_recents) {
-        auto* lbl = Gtk::make_managed<Gtk::Label>(p);
+        // A row is a BUTTON on the same parameterised action the menu uses,
+        // so the two surfaces stay one mechanism (CANON: two surfaces, one
+        // mechanism). The filename is the label; the full path is the tooltip.
+        auto* btn = Gtk::make_managed<Gtk::Button>();
+        auto* lbl = Gtk::make_managed<Gtk::Label>(Glib::path_get_basename(p));
         lbl->set_xalign(0.0f);
-        lbl->set_margin(8);
-        lbl->set_selectable(true);
-        m_recents_list.append(*lbl);
+        lbl->set_ellipsize(Pango::EllipsizeMode::MIDDLE);
+        btn->set_child(*lbl);
+        btn->set_has_frame(false);
+        btn->set_tooltip_text(p);
+        btn->set_action_name("recents.open");
+        btn->set_action_target_value(Glib::Variant<Glib::ustring>::create(p));
+        m_recents_list.append(*btn);
     }
 }
 
@@ -152,10 +157,12 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
     const int  n    = open ? m_pdf.pages() : 0;
 
     if (!open) {
-        m_doc_label.set_markup("<i>No document open.</i>");
+        m_doc_label.set_markup("<i>No manuscript open.</i>");
         m_page_label.set_text("");
         m_prev_button.set_sensitive(false);
         m_next_button.set_sensitive(false);
+        sync_main_view();
+        sync_sidebar_status();
         return;
     }
 
@@ -178,7 +185,17 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
     // can. The gathering denominator is the gathering's FULL size even when its
     // tail is padding, because shrinking it would make the padding invisible at
     // exactly the moment it is worth seeing.
-    std::string pos = "Page " + std::to_string(m_page) + " of " + std::to_string(n);
+    // s009: the reading view shows a SPREAD, so the label names both pages it
+    // shows. Even on the left, odd on the right; page 1 faces the inside front
+    // cover and the last even page faces the inside back cover.
+    const int left  = (m_page % 2 == 0) ? m_page : m_page - 1;
+    const int right = left + 1;
+    std::string pos;
+    if (left >= 1 && right <= n)
+        pos = "Pages " + std::to_string(left) + "\u2013" + std::to_string(right);
+    else
+        pos = "Page " + std::to_string(left >= 1 ? left : right);
+    pos += " of " + std::to_string(n);
     const int sig = m_plan.signature_index_for(m_page);
     if (sig >= 0) {
         const auto& g = m_plan.signatures[static_cast<std::size_t>(sig)];
@@ -187,8 +204,8 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
                "  (signature " + std::to_string(sig + 1) + ")";
     }
     m_page_label.set_text(pos);
-    m_prev_button.set_sensitive(m_page > 1);
-    m_next_button.set_sensitive(m_page < n);
+    m_prev_button.set_sensitive(left > 0);
+    m_next_button.set_sensitive(right < n);
 
     if (m_page_view)   m_page_view->set_page(m_page);
     if (m_thumb_strip) m_thumb_strip->set_current(m_page);
@@ -204,6 +221,72 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
         m_side = side;
         sync_imposed_ui();
     }
+    sync_main_view();
+    sync_sidebar_status();
+}
+
+// ── s009: the main view and the sidebar's states ─────────────────────────────
+
+void Shell::sync_main_view() {  // helper: empty / reading / sheet
+    // DERIVED, never set: no book means the empty page whatever the toggle
+    // says, and the toggle is remembered so opening a book lands on the order
+    // that was asked for.
+    const char* want = !m_pdf.is_open() ? "empty"
+                     : m_reading_mode    ? "preview"
+                                         : "imposed";
+    if (m_stack.get_visible_child_name() != want) m_stack.set_visible_child(want);
+}
+
+namespace {
+void set_chip(Gtk::Label& chip, const char* text, const char* css) {
+    for (const char* c : {"success", "warning", "dim-label", "accent"})
+        chip.remove_css_class(c);
+    chip.set_text(text);
+    if (css) chip.add_css_class(css);
+}
+}  // namespace
+
+void Shell::sync_sidebar_status() {  // helper: each section's state chip
+    // Each chip says the state in WORDS -- colour only reinforces it -- and
+    // says the thing that is true, including "never measured", for the same
+    // reason the report line does.
+    if (!m_pdf.is_open())
+        set_chip(m_chip_book, "Start here", "accent");
+    else if (m_plan.empty())
+        set_chip(m_chip_book, "Won\u2019t gather", "warning");
+    else
+        set_chip(m_chip_book, "Done", "success");
+
+    const core::Paper* paper = imposition_paper();
+    if (!paper)
+        set_chip(m_chip_paper, "Choose", "warning");
+    else if (!paper->has_caliper())
+        set_chip(m_chip_paper, "Needs a look", "warning");
+    else
+        set_chip(m_chip_paper, "Done", "success");
+
+    const core::Press* press = imposition_press();
+    const bool turn_known = press && press->back_turn != core::DuplexBack::Unknown;
+    set_chip(m_chip_cal, turn_known ? "Done" : "Not measured",
+             turn_known ? "success" : "warning");
+    if (!press)
+        m_cal_turn_label.set_markup("<i>Choose a printer first.</i>");
+    else
+        m_cal_turn_label.set_markup(
+            "Back turn for <b>" + Glib::Markup::escape_text(press->name) + "</b>: " +
+            (turn_known ? Glib::Markup::escape_text(core::duplex_back_name(press->back_turn)).raw()
+                        : std::string("<b>never measured</b>")));
+
+    const int sigs = m_plan.signature_count();
+    set_chip(m_chip_sigs, sigs > 0 ? std::to_string(sigs).c_str() : "\u2014", "dim-label");
+}
+
+void Shell::sync_signature_list() {  // helper: the sidebar list follows the scope
+    m_syncing = true;
+    const int sel = scope_signature();   // 0 = whole book = row 0
+    if (auto* row = m_sig_list.get_row_at_index(sel)) m_sig_list.select_row(*row);
+    else m_sig_list.unselect_all();
+    m_syncing = false;
 }
 
 void Shell::refresh_targets() {  // helper: re-run the advisor and repaint it
@@ -331,6 +414,221 @@ const core::Press* Shell::imposition_press() const {  // helper: decode the pres
     return i < presses.size() ? &presses[i] : nullptr;
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// s007 -- the project, in and out of the live UI (requirement 7).
+//
+// `snapshot_project` and `adopt_project` are a PAIR and they are adjacent, for
+// the same reason core/Profiles keeps encode and decode in one file: a field
+// added to one and forgotten in the other is a setting that silently stops
+// surviving a save, and nothing fails to prove it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+void Shell::snapshot_project(core::Project& p) const {  // helper: the live UI as a record
+    p.plan    = m_plan;
+    p.binding = plan_binding();
+
+    // EMBEDDED, not referenced (core/Project.hpp). A copy of the stock and the
+    // press as they stand, so this book stays described by what it was printed
+    // on even after the tables are edited.
+    if (const core::Paper* paper = imposition_paper()) p.paper = *paper;
+    if (const core::Press* press = imposition_press()) p.press = *press;
+
+    p.source_pages = m_pdf.is_open() ? m_pdf.pages() : 0;
+    // The size the imposition was computed against -- taken from the SWEEP the
+    // imposed view already ran, not measured again here, so the record and the
+    // sheets on screen cannot disagree about the page.
+    if (!m_book.empty()) {
+        p.source_width_pt  = m_book.sheets.front().left.width_pt;
+        p.source_height_pt = m_book.sheets.front().left.height_pt;
+    }
+
+    p.apply_creep        = true;
+    p.creep_threshold_pt = core::kCreepThresholdPt;
+}
+
+void Shell::adopt_project(const core::Project& p) {  // helper: a record back into the UI
+    // The binding decides which gathering sizes exist, so it decides the plan,
+    // so it decides the imposition -- setting it re-runs all three through the
+    // handler already wired to the dropdown. m_syncing is NOT set here: this is
+    // a real change to what the app is showing and every surface should follow
+    // it, which is exactly what the handler is for.
+    m_binding_drop.set_selected(
+        p.binding == core::BindingMethod::Perfect ? 1 : 0);
+
+    // Stock and press are restored BY NAME against the live tables, because the
+    // dropdowns can only offer what is in them. When the archived stock is no
+    // longer in the table the dropdown is left alone and the project label says
+    // so -- report, don't correct. The project keeps its own embedded copy
+    // either way, so what the book WAS printed on is never lost to a table edit.
+    const auto& stock = core::paper_stock();
+    for (std::size_t i = 0; i < stock.size(); ++i)
+        if (stock[i].name == p.paper.name) { m_stock_drop.set_selected(i); break; }
+
+    const auto& presses = core::press_profiles();
+    for (std::size_t i = 0; i < presses.size(); ++i)
+        if (presses[i].name == p.press.name) { m_press_drop.set_selected(i); break; }
+}
+
+bool Shell::open_project_folder(const std::string& folder, bool report) {
+    // helper: adopt a project folder
+    //
+    // Factored out of on_project_open at s008, when the command line became a
+    // second caller. `report` is the one thing the two routes differ on: the
+    // chooser can put an AlertDialog in front of a window Scott is already
+    // looking at, while argv arrives before there is anywhere sensible to put
+    // one and the log is the honest channel. So the DECISION is a parameter and
+    // the BODY is shared -- the alternative was two copies that drift into
+    // opening projects differently, which is the failure this whole file's
+    // snapshot/adopt pairing exists to avoid.
+    core::Project p;
+    std::string error;
+    if (!core::open_project(folder, p, error)) {
+        if (auto lg = log::get(log::Area::Shell))
+            lg->error("project-open: {}", error);
+        if (report) {
+            auto alert = Gtk::AlertDialog::create();
+            alert->set_message("Not a Quire project folder");
+            alert->set_detail(error);
+            alert->show(*this);
+        }
+        return false;
+    }
+
+    m_project_folder = folder;
+    m_project        = p;
+
+    // The manuscript comes from the FOLDER. `resolve_source` may report it
+    // recovered by name rather than found; that is a line in the project label,
+    // not a reason to refuse to open the book.
+    const auto L   = core::layout_for(folder, p);
+    const auto loc = core::resolve_source(p, L.project_file);
+    if (loc.found()) open_pdf(loc.path);
+
+    adopt_project(p);
+    sync_project_ui();
+    return true;
+}
+
+// ── The command line's way in (s008) ─────────────────────────────────────────
+// One path, and this decides what kind of thing it is, because argv carries no
+// flag to tell it. Three cases and they are ordered by how sure each is:
+//
+//   a DIRECTORY            -> a project folder. Nothing else Quire opens is a
+//                             directory, so this is unambiguous.
+//   a file named           -> the project record itself. Scott may well tab-
+//   `project.quire`           complete to the file rather than stop at the
+//                             folder; taking its PARENT is a kindness that
+//                             costs one line and cannot be wrong, because that
+//                             filename means nothing else.
+//   anything else          -> a manuscript, handed to open_pdf.
+//
+// The last case does NOT check the extension. poppler is the thing that knows
+// whether a file is a PDF, it already reports failure through open_pdf, and a
+// second opinion here would be a rule that says no to a valid file with the
+// wrong suffix. Report, don't correct -- the same principle the calibration
+// sheet is built on, applied to argv.
+void Shell::open_path(const std::string& path) {  // glue: argv -> the right verb
+    if (path.empty()) return;
+
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        open_project_folder(path, false);
+        return;
+    }
+
+    if (std::filesystem::path(path).filename().string()
+            == core::kProjectFileName) {
+        const std::string folder =
+            std::filesystem::path(path).parent_path().string();
+        open_project_folder(folder.empty() ? "." : folder, false);
+        return;
+    }
+
+    open_pdf(path);
+}
+
+void Shell::sync_project_ui() {  // helper: title, project line, action sensitivity
+    const bool open = project_open();
+
+    // s008, Scott's model. NEW IS ALWAYS AVAILABLE: naming an empty folder
+    // needs nothing open, and it was greyed on `m_pdf.is_open()` only because
+    // New used to be the one verb that could create a project and therefore
+    // had to demand a manuscript to copy. That is Save's job now.
+    //
+    // SAVE follows either half -- a project to write into, or a book to keep.
+    // It was gated on `open` alone, which made it a row that NEVER enabled on
+    // any path a first run could take: the only thing that set a project folder
+    // was New, so until New had been used the verb named Save was dead and the
+    // live row above it was named for starting something rather than keeping
+    // it. "A greyed row states its precondition" only works when the
+    // precondition is reachable and visible; that one stated a precondition
+    // whose only remedy was a differently-named row, which reads as the feature
+    // being absent.
+    //
+    // Close and Export still need a project, and Export still needs a book on
+    // sheets -- those preconditions ARE reachable, and greying says so.
+    if (m_act_project_new)    m_act_project_new->set_enabled(true);
+    if (m_act_project_save)   m_act_project_save->set_enabled(open || m_pdf.is_open());
+    if (m_act_project_close)  m_act_project_close->set_enabled(open);
+    if (m_act_project_export) m_act_project_export->set_enabled(open && !m_book.empty());
+
+    // s009: when Export is grey, the Print section says why, in the terms of
+    // the step that ungreys it -- a greyed control must state a reachable
+    // precondition (ARCHITECTURE).
+    if (!m_pdf.is_open() && !open)
+        m_print_note.set_text("Open a manuscript first (step 1).");
+    else if (!open)
+        m_print_note.set_text("Export writes into a project folder. Save project "
+                              "makes one and copies the manuscript in.");
+    else if (m_book.empty())
+        m_print_note.set_text("Nothing is on sheets yet \u2014 the manuscript has "
+                              "to gather into signatures first (step 1).");
+    else
+        m_print_note.set_text("Writes each signature as its own PDF into the "
+                              "project\u2019s signatures/ folder.");
+
+    if (!open) {
+        set_title("Quire");
+        m_project_label.set_markup(
+            "<i>No project.</i> <b>New project</b> names a folder and lays out "
+            "the structure \u2014 you can do that with nothing open. With a PDF "
+            "open, <b>Save project</b> makes the folder and copies the "
+            "manuscript into it in one step.");
+        return;
+    }
+
+    set_title("Quire \u2014 " + m_project.title);
+
+    const auto audit = core::audit_project(m_project_folder, m_project);
+
+    std::string line = "<b>" + Glib::Markup::escape_text(m_project.title) +
+                       "</b> \u2014 " + Glib::Markup::escape_text(audit.line());
+
+    // The archive's own verdict, said plainly. `rebuildable` is the one that
+    // matters two years from now: it means this folder alone can produce the
+    // book again.
+    line += audit.rebuildable()
+                ? "\nThis folder can rebuild the book on its own."
+                : "\n<b>This folder cannot rebuild the book.</b>";
+
+    // Soft issues, reported and not fixed (core::Project::problems).
+    for (const auto& issue : m_project.problems())
+        line += "\n\u2014 " + Glib::Markup::escape_text(issue);
+
+    // The archived plan against the one the app has derived from the open
+    // document. A difference is a real fact -- the manuscript has grown, or the
+    // binding was changed since -- and it is Scott's to resolve, not Quire's.
+    if (!m_plan.empty() && !m_project.plan.empty() &&
+        m_plan.summary() != m_project.plan.summary())
+        line += "\n\u2014 the archived plan is " +
+                Glib::Markup::escape_text(m_project.plan.summary()) +
+                "; this document plans as " +
+                Glib::Markup::escape_text(m_plan.summary());
+
+    m_project_label.set_markup(line);
+}
+
 void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to the view
     m_book = core::ImposedBook{};
     m_plan = core::SignaturePlan{};
@@ -450,9 +748,31 @@ void Shell::rebuild_signature_list() {  // helper: repaint the scope dropdown
     m_syncing = false;
 
     m_sig_drop.set_sensitive(m_plan.signature_count() > 0);
+
+    // s009: the same rows, as the Signatures section's list. Built from the
+    // same vector so the two cannot disagree about what row N is.
+    m_syncing = true;
+    while (auto* r = m_sig_list.get_row_at_index(0)) m_sig_list.remove(*r);
+    if (m_plan.signature_count() > 0) {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto* lbl = Gtk::make_managed<Gtk::Label>(
+                i == 0 ? Glib::ustring("Whole book") : rows[i]);
+            lbl->set_xalign(0.0f);
+            lbl->set_ellipsize(Pango::EllipsizeMode::END);
+            lbl->set_margin(4);
+            m_sig_list.append(*lbl);
+        }
+    }
+    m_syncing = false;
+    sync_signature_list();
+    sync_sidebar_status();
 }
 
 void Shell::sync_imposed_ui() {  // helper: sheet label, nav sensitivity, the report line
+    // s007: the project line lives on this page and its export verb depends on
+    // there being a book, so it follows the imposition rather than being
+    // repainted by each handler that might have changed it.
+    sync_project_ui();
     const bool have = !m_book.empty();
 
     m_sheet_prev.set_sensitive(have && m_side > 0);

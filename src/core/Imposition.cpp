@@ -168,6 +168,22 @@ ImposedBook impose(const SignaturePlan& plan, const Paper& paper,
 
     // Unknown is treated as Aligned so there is something to lay out, and the
     // fact that it was never measured stays on the Press for a caller to report.
+    //
+    // THE TURN IS THE BACK SIDE'S ALONE (corrected at s008). The machine does
+    // not turn the sheet before it images the front -- it images the front, then
+    // the duplexer turns the sheet, then it images the back. So the front is
+    // already in press space and needs no pre-compensation, and giving it one
+    // would rotate the front's artwork half a turn with nothing downstream to
+    // cancel it: every front side upside down on the paper. The matrix cancels
+    // a machine turn that only ever happens once, so it is applied once.
+    //
+    // This is the same asymmetry `back_offset` already has three lines up, and
+    // for the same physical reason -- both fields describe what happens to the
+    // sheet between the two exposures. `press_matrix` was applied to both sides
+    // through s007; it was invisible because both profiles carried
+    // `back_turn == Unknown`, which makes `turn` the identity and the bug
+    // indistinguishable from correctness. It surfaces the first time a press is
+    // recorded as Turned, which is the first sheet off the calibration print.
     const bool pre_rotate = press.back_turn == DuplexBack::Turned;
     const Matrix2D turn =
         pre_rotate ? Matrix2D::half_turn(book.sheet_width_pt / 2.0,
@@ -205,8 +221,10 @@ ImposedBook impose(const SignaturePlan& plan, const Paper& paper,
                 out.width_pt            = book.sheet_width_pt;
                 out.height_pt           = book.sheet_height_pt;
                 out.fold_x_pt           = fold_x;
-                out.press_matrix        = turn;
-                out.pre_rotated         = pre_rotate;
+                const bool turn_this_side =
+                    pre_rotate && side == SheetSide::Back;
+                out.press_matrix        = turn_this_side ? turn : Matrix2D{};
+                out.pre_rotated         = turn_this_side;
 
                 int ll = 0, rl = 0;
                 fold_pages(sig.pages, k, side, ll, rl);

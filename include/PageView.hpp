@@ -33,12 +33,18 @@ public:
     void set_document(const PdfDoc* doc);   // non-owning; nullptr = closed
     void set_page(int page);                // 1-based, clamped to the document
     int  page() const { return m_page; }
+    // s009: draw the SPREAD containing the page -- even on the left, odd on
+    // the right -- as the book opens. A side with no page (page 1's left, the
+    // last even page's right) is drawn as an outline, because it is the inside
+    // of the cover and not a page Quire could show.
+    void set_spread(bool on) { m_spread = on; queue_draw(); }
 
 private:
     void on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
 
     const PdfDoc* m_doc  = nullptr;
     int           m_page = 1;
+    bool          m_spread = false;
 };
 
 }  // namespace quire

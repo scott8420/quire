@@ -15,6 +15,36 @@ pkg_check_modules(GTKMM REQUIRED gtkmm-4.0)
 # PDF-library-free the same way it stays GTK-free, by build graph rather than by
 # intention. A stray `#include <poppler.h>` under src/core/ fails to compile.
 pkg_check_modules(POPPLER REQUIRED poppler-glib)
+# s007 -- qpdf, and this is the milestone it was always going to arrive at.
+# ARCHITECTURE parked it here: the placement engine is qpdf-free by design and
+# the preview renders through poppler at core-computed placements, so the
+# exporter is its FIRST REAL CONSUMER. Found after quire_core is declared, for
+# the same reason poppler is, and never added to it.
+#
+# NOT `REQUIRED`, and the reason is a real failure on Scott's machine: qpdf is
+# the first dependency here that some distributions ship WITHOUT a .pc file, so
+# a bare pkg_check_modules aborts with "Package 'libqpdf' not found" -- which
+# names a pkg-config module nobody installs and not a package anybody can. So:
+# ask pkg-config, fall back to looking for the header and the library directly,
+# and if both miss, say the package name for each distro. A build that cannot
+# proceed should still tell you the command that would fix it.
+pkg_check_modules(QPDF QUIET libqpdf)
+if(NOT QPDF_FOUND)
+    find_path(QPDF_INCLUDE_DIR qpdf/QPDF.hh)
+    find_library(QPDF_LIBRARY NAMES qpdf)
+    if(QPDF_INCLUDE_DIR AND QPDF_LIBRARY)
+        set(QPDF_INCLUDE_DIRS "${QPDF_INCLUDE_DIR}")
+        set(QPDF_LIBRARIES    "${QPDF_LIBRARY}")
+        set(QPDF_LIBRARY_DIRS "")
+        message(STATUS "Found qpdf without pkg-config: ${QPDF_LIBRARY}")
+    else()
+        message(FATAL_ERROR
+            "qpdf development files not found (needed by quire_export, s007).\n"
+            "  Fedora/RHEL:   sudo dnf install qpdf-devel\n"
+            "  Debian/Ubuntu: sudo apt install libqpdf-dev\n"
+            "  Arch:          sudo pacman -S qpdf")
+    endif()
+endif()
 find_package(spdlog REQUIRED)
 
 # ── quire_core -- the GTK-free core (the model side of the one real seam) ──────
@@ -38,6 +68,13 @@ add_library(quire_core STATIC
     # caller resolves the path, so the core still doesn't know what XDG is. The
     # seeded tables above become the FIRST-RUN SEED rather than the library.
     src/core/Profiles.cpp
+    # s007 -- requirement 7, the book archived. In CORE and not beside the
+    # exporter, because it is data and arithmetic: what a book WAS, in the terms
+    # impose() takes. It embeds a Paper and a Press whole rather than naming
+    # them, so a book stays described by the stock it was printed on even after
+    # that table entry is edited. It cannot count the manuscript's pages -- core
+    # links no PDF library -- so it asks, and a caller with poppler answers.
+    src/core/Project.cpp
     src/core/Binding.cpp
     src/core/Signature.cpp
     src/core/PlanSolver.cpp
@@ -55,6 +92,12 @@ add_library(quire_core STATIC
     # because that is a PDF transform matrix AND a Cairo one, so there is no
     # translation layer where the two could drift.
     src/core/Imposition.cpp
+    # s007 -- the printed instrument, as GEOMETRY. Same seam and same reason as
+    # Imposition above: the sheet is a MODEL that renderers consume, not Cairo
+    # calls buried in a widget. The route is Cairo-to-PDF, so putting the
+    # drawing here would have been the easy shortcut and the s004 mistake in
+    # different clothes. No cairomm on this link line, so a stray include fails.
+    src/core/CalibrationSheet.cpp
     # The SHORTCUT-REGISTRY paradigm: one list, two consumers (App wires accels
     # from it, ShortcutsDialog renders from it) so a key and its advertised row
     # can't drift. GTK-free, so it lives in core and the selftest guards it
@@ -66,9 +109,34 @@ target_include_directories(quire_core PUBLIC include)
 # of the pump, no consumer inherits the include (CANON: surprise-free build).
 target_include_directories(quire_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
+# ── quire_export -- requirement 6, and the only place qpdf exists ─────────────
+# A LIBRARY, not a source on the app target, and the reason is the harness. The
+# exporter needs no GTK -- only qpdf and the core -- so putting it beside Shell
+# would have cost it the headless selftest for nothing. s006's chunk 3 shipped
+# with Scott's eye as its only evidence because the logic lived in Shell where
+# the harness cannot reach; requirement 6 is arithmetic landing on paper and
+# deserves the trace channel too. So: linked into BOTH quire and
+# quire_selftest, and quire_core still has neither qpdf nor gtkmm on its line.
+add_library(quire_export STATIC
+    src/export/SignatureExport.cpp
+)
+target_include_directories(quire_export PUBLIC include)
+target_include_directories(quire_export PRIVATE ${QPDF_INCLUDE_DIRS})
+target_link_libraries(quire_export      PUBLIC  quire_core)
+target_link_libraries(quire_export      PRIVATE ${QPDF_LIBRARIES})
+target_link_directories(quire_export    PRIVATE ${QPDF_LIBRARY_DIRS})
+
 # ── Headless selftest -- exercises the core with no display ────────────────────
 add_executable(quire_selftest src/selftest.cpp)
-target_link_libraries(quire_selftest PRIVATE quire_core)
+target_link_libraries(quire_selftest PRIVATE quire_core quire_export)
+# qpdf reaches the HARNESS as well as the exporter, and deliberately. The seam
+# this project guards is quire_core's link line, not the test binary's: a test
+# that can build its own source PDF and then READ BACK the file the exporter
+# wrote is the difference between asserting the exporter returned ok and
+# asserting the six numbers on the page are the six numbers core computed.
+target_include_directories(quire_selftest PRIVATE ${QPDF_INCLUDE_DIRS})
+target_link_libraries(quire_selftest      PRIVATE ${QPDF_LIBRARIES})
+target_link_directories(quire_selftest    PRIVATE ${QPDF_LIBRARY_DIRS})
 
 # ── App resources (gresource) -- the RESOURCE-PIPELINE paradigm ────────────────
 # glib-compile-resources embeds resources/quire.gresource.xml into a C source;
@@ -125,10 +193,16 @@ add_executable(quire
     # the s004 gate, and the build graph cannot enforce this one, so the header
     # says it and a selftest pins the identity it rests on.
     src/ImposedView.cpp
+    # s007 -- the calibration sheet, put onto paper (req 5). Cairo to a PDF
+    # file: the sheet is drawn GEOMETRY, not composed source pages, so it needs
+    # no page-copying library and qpdf stays where ARCHITECTURE put it --
+    # arriving with the exporter, which is its first real consumer. Owns no
+    # geometry of its own; every number comes from core::CalibrationDrawing.
+    src/CalSheetWriter.cpp
     src/Registry.cpp
     src/Log.cpp
 )
 target_include_directories(quire PRIVATE include ${GTKMM_INCLUDE_DIRS} ${POPPLER_INCLUDE_DIRS})
-target_link_libraries(quire     PRIVATE ${GTKMM_LIBRARIES} ${POPPLER_LIBRARIES} quire_core spdlog::spdlog)
+target_link_libraries(quire     PRIVATE ${GTKMM_LIBRARIES} ${POPPLER_LIBRARIES} quire_core quire_export spdlog::spdlog)
 target_link_directories(quire   PRIVATE ${GTKMM_LIBRARY_DIRS} ${POPPLER_LIBRARY_DIRS})
 target_compile_options(quire    PRIVATE ${GTKMM_CFLAGS_OTHER} ${POPPLER_CFLAGS_OTHER})

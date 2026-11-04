@@ -23,7 +23,13 @@ Glib::RefPtr<App> App::create() {
     return Glib::make_refptr_for_instance(new App());
 }
 
-App::App() : Gtk::Application("io.github.scott8420.Quire") {}
+// HANDLES_OPEN, s008. Without it GTK treats a command-line path as an error and
+// calls on_activate with an empty window; with it, argv arrives at on_open. It
+// is the whole of what `quire file.pdf` costs, and it is what lets a session
+// reach a document-dependent surface without a human in the file chooser.
+App::App()
+    : Gtk::Application("io.github.scott8420.Quire",
+                       Gio::Application::Flags::HANDLES_OPEN) {}
 
 // The SHORTCUT-REGISTRY paradigm's other consumer. Accelerators are an
 // application-scope concern (they survive window construction order), so they
@@ -42,34 +48,91 @@ void App::on_startup() {
 }
 
 void App::on_activate() {
-    // ── THE DESKTOP'S LIGHT/DARK PREFERENCE, FIRST, BEFORE ANY WINDOW ───────
-    // GTK4 does not follow it on its own and Quire does not link libadwaita,
-    // so the app has to ask (see Appearance.hpp). Ahead of `new Shell()` on
-    // purpose: the difference between starting dark and starting light and
-    // repainting.
-    //
-    // It also has to be ahead of the icon theme work below. The logo is a
-    // SYMBOLIC icon, which GTK recolours to the theme foreground -- so it
-    // inherits the answer to this question rather than carrying an opinion of
-    // its own, and that is exactly why the bundle ships one symbolic SVG
-    // instead of a light and a dark PNG.
-    appearance::follow_system();
+    ensure_shell();
+    if (auto lg = log::get(log::Area::App)) lg->info("Quire activated");
+}
 
-    // Register the compiled-in bundle and point the icon theme at its icon
-    // prefix, so set_icon_name("quire-logo-symbolic") resolves out of the binary
-    // and GTK recolours it to the theme foreground -- no icon on the user's disk.
-    // NB: add_resource_path gets .../icons; GTK appends scalable/apps/ itself.
-    g_resources_register(quire_resources_get_resource());
-    if (auto display = Gdk::Display::get_default()) {
-        auto icons = Gtk::IconTheme::get_for_display(display);
-        icons->add_resource_path("/io/github/example/Quire/icons");
+// ── The window, built once ───────────────────────────────────────────────────
+// Split out of on_activate at s008 because on_open is now a SECOND entry point
+// and both need a window. Idempotent on purpose: a second `quire file.pdf`
+// against a running instance re-enters on_open, and rebuilding the Shell there
+// would discard whatever is open. So the first call builds; the rest hand back
+// what exists.
+Shell* App::ensure_shell() {
+    if (!m_shell) {
+        // ── THE DESKTOP'S LIGHT/DARK PREFERENCE, FIRST, BEFORE ANY WINDOW ───
+        // GTK4 does not follow it on its own and Quire does not link
+        // libadwaita, so the app has to ask (see Appearance.hpp). Ahead of
+        // `new Shell()` on purpose: the difference between starting dark and
+        // starting light and repainting.
+        //
+        // It also has to be ahead of the icon theme work below. The logo is a
+        // SYMBOLIC icon, which GTK recolours to the theme foreground -- so it
+        // inherits the answer to this question rather than carrying an opinion
+        // of its own, and that is exactly why the bundle ships one symbolic
+        // SVG instead of a light and a dark PNG.
+        //
+        // It lives HERE rather than in on_activate (moved at s008) because
+        // there are now two entry points and this has to happen on whichever
+        // one arrives first. Duplicating it in both was the alternative, and a
+        // setup step that has to be remembered twice gets remembered once.
+        appearance::follow_system();
+
+        // Register the compiled-in bundle and point the icon theme at its icon
+        // prefix, so set_icon_name("quire-logo-symbolic") resolves out of the
+        // binary and GTK recolours it to the theme foreground -- no icon on
+        // the user's disk. NB: add_resource_path gets .../icons; GTK appends
+        // scalable/apps/ itself.
+        g_resources_register(quire_resources_get_resource());
+        if (auto display = Gdk::Display::get_default()) {
+            auto icons = Gtk::IconTheme::get_for_display(display);
+            icons->add_resource_path("/io/github/example/Quire/icons");
+        }
+
+        m_shell = new Shell();       // lifetime owned by the application
+        add_window(*m_shell);
+        m_shell->build_ui();
+    }
+    m_shell->present();
+    return m_shell;
+}
+
+// ── `quire file.pdf`, `quire ~/books/foo` ────────────────────────────────────
+// GTK hands over Gio::Files, which may be remote (gvfs) and have no local path.
+// Quire's readers are poppler and qpdf and both want a filename, so a URI with
+// no local path is reported and skipped rather than passed on as an empty
+// string -- the failure names itself here instead of surfacing three layers
+// down as "could not open ''".
+//
+// ONLY THE FIRST openable argument is used, and that is not a shortcut. This
+// app's window IS one book: one manuscript, one plan, one imposition. A second
+// path would have to either replace the first (silently discarding it) or open
+// a window Quire has no multi-window model for. So the first wins and the rest
+// are logged, which is a stated behaviour rather than an accident of a loop.
+void App::on_open(const type_vec_files& files, const Glib::ustring& hint) {
+    auto lg = log::get(log::Area::App);
+
+    std::string first;
+    for (const auto& f : files) {
+        if (!f) continue;
+        const std::string path = f->get_path();
+        if (path.empty()) {
+            if (lg) lg->warn("open: no local path for {} -- skipped",
+                             std::string(f->get_uri()));
+            continue;
+        }
+        if (first.empty()) first = path;
+        else if (lg) lg->info("open: ignoring extra argument {}", path);
     }
 
-    m_shell = new Shell();       // lifetime owned by the application
-    add_window(*m_shell);
-    m_shell->build_ui();
-    m_shell->present();
-    if (auto lg = log::get(log::Area::App)) lg->info("Quire activated");
+    Shell* shell = ensure_shell();
+    if (first.empty()) {
+        if (lg) lg->warn("open: nothing openable in {} argument(s) (hint '{}')",
+                         files.size(), std::string(hint));
+        return;
+    }
+    if (lg) lg->info("open: {}", first);
+    shell->open_path(first);
 }
 
 }  // namespace quire

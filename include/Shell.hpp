@@ -2,12 +2,14 @@
 #include "widgets/Widgets.hpp"
 
 #include <gtkmm/applicationwindow.h>
+#include <gdkmm/enums.h>
 #include <giomm/menu.h>
 #include <giomm/simpleaction.h>
 
 #include "PdfDoc.hpp"
 #include "core/Binding.hpp"
 #include "core/Imposition.hpp"
+#include "core/Project.hpp"
 #include "core/Signature.hpp"
 
 #include <memory>
@@ -64,9 +66,24 @@ public:
 
     void build_ui();                             // category: glue
 
+    // ── The command line's way in (s008) ─────────────────────────────────────
+    // `quire file.pdf` and `quire ~/books/foo` both land here, from
+    // App::on_open. PUBLIC and deliberately so: it is the only member the
+    // application layer calls, and keeping it to one keeps App thin (CANON:
+    // thin bootstrap). It DECIDES which kind of thing the path is rather than
+    // taking a flag, because argv carries no flag -- a directory or a
+    // `project.quire` is a project, anything else is a manuscript.
+    void open_path(const std::string& path);     // category: glue
+
 private:
     // ── zones ──────────────────────────────────────────────────────────────
     void build_shell();                          // category: zone: window + sidebar + stack
+    // s009: the process sidebar. One section per step toward paper, in the
+    // order a newcomer does them -- the layout program's panels, not a list of
+    // utilities. Called LAST among the zones, because it re-parents widgets the
+    // page builders configured.
+    void build_sidebar();                        // category: zone: the six process sections
+    void build_empty_page();                     // category: zone: what the window shows with no book
     void build_pages();                          // category: zone: the pattern pages
     void build_preview_page();                   // category: zone: PDF review + thumbnail strip (req 1, 2)
     void build_plan_page();                      // category: zone: the target advisor
@@ -75,6 +92,7 @@ private:
 
     // ── bindings ───────────────────────────────────────────────────────────
     void bind_actions();                         // category: bindings: actions + recents group
+    void bind_navigation_keys();                 // category: bindings: the bare arrow keys (focus-aware, not accels)
 
     // ── handlers ───────────────────────────────────────────────────────────
     void on_open_pdf();                          // category: handler: file chooser -> open it
@@ -86,6 +104,26 @@ private:
     void on_signature_step(int delta);           // category: handler: jump a whole gathering
     void on_signature_scope();                   // category: handler: the scope dropdown changed
     void on_imposition_inputs();                 // category: handler: stock/press changed -> re-impose
+    void on_view_mode(bool reading);             // category: handler: the Sheet / Reading toggle
+    // Returns true when it consumed the key. Capture phase, so it sees the
+    // arrows before the focused widget does -- and yields to anything being
+    // typed into. See Shell_bindings.cpp for why this is not an accelerator.
+    bool on_navigation_key(guint keyval, guint keycode, Gdk::ModifierType state);
+                                                 // category: handler: arrow-key navigation
+    void on_cal_sheet();                         // category: handler: write the calibration sheet PDF
+    // ── s007: the project (req 7). Five verbs, because a project is a thing
+    // you make, open, keep, print and put down -- and each of those is a
+    // different act on the folder rather than a mode of one.
+    void on_project_new();                       // category: handler: create the folder structure, empty
+    // Shared by New and by Save's first-save path; `manuscript` empty makes an
+    // empty project. See the comment at its definition for why one flow.
+    void name_new_project(const std::string& suggested,
+                          const std::string& manuscript);
+                                                 // category: handler: name a folder that does not exist yet
+    void on_project_open();                      // category: handler: open a project folder
+    void on_project_save();                      // category: handler: write the record back
+    void on_project_export();                    // category: handler: write the signatures into the folder (req 6)
+    void on_project_close();                     // category: handler: put the book down
     void on_dump_registry();                     // category: handler: print the live widget tree
     void on_about();                             // category: handler: open the About window (dialog-lifetime exemplar)
     void on_shortcuts();   // handler: open the keyboard reference (renders from core::shortcut_registry)
@@ -96,6 +134,12 @@ private:
     void rebuild_recents_page();                  // category: helper: repaint the live list page
     std::string recents_file() const;             // category: helper: the XDG path (UI-side resolution)
     void open_pdf(const std::string& path);       // category: helper: load + wire every surface to it
+    // Factored out of on_project_open at s008, when the command line became a
+    // second caller. The chooser's job ends at producing a folder name; what
+    // happens to the folder after that is one body, in one place, so the two
+    // routes cannot drift into opening projects differently.
+    bool open_project_folder(const std::string& folder, bool report);
+                                                  // category: helper: adopt a project folder
     void sync_page_ui();                          // category: helper: page label, nav sensitivity, strip highlight
     void refresh_targets();                       // category: helper: re-run the advisor and repaint it
     core::BindingMethod plan_binding() const;     // category: helper: decode the binding dropdown
@@ -106,15 +150,61 @@ private:
     bool scope_range(int& first, int& last) const;// category: helper: the scoped page span; false = whole book
     const core::Paper* imposition_paper() const;  // category: helper: decode the stock dropdown
     const core::Press* imposition_press() const;  // category: helper: decode the press dropdown
+    // s007. `snapshot_project` reads the live UI into a record; `adopt_project`
+    // pushes a record back into the UI. They are a PAIR and they are adjacent,
+    // for the same reason core/Profiles keeps encode and decode in one file: a
+    // field added to one and forgotten in the other is a setting that silently
+    // stops surviving a save.
+    void snapshot_project(core::Project&) const;  // category: helper: the live UI as a record
+    void adopt_project(const core::Project&);     // category: helper: a record back into the UI
+    void sync_project_ui();                       // category: helper: title, project line, action sensitivity
+    bool project_open() const { return !m_project_folder.empty(); }
+    // s009. Which page of the main stack is showing follows from two facts --
+    // is a book open, and which order was asked for -- so it is DERIVED in one
+    // place rather than set by whichever handler last touched it.
+    void sync_main_view();                        // category: helper: empty / reading / sheet
+    void sync_sidebar_status();                   // category: helper: each section's state chip
+    void sync_signature_list();                   // category: helper: the sidebar list follows the scope
 
     // Titlebar: brand logo (start) + hamburger (end).
     widgets::Button     m_logo_button;   // frameless brand mark; opens About
     widgets::MenuButton m_menu_button;
 
-    // Body: sidebar | stack (each pattern is a stack page).
+    // Body: process sidebar | main view. s009 replaced the StackSidebar: the
+    // stack's pages are no longer peers to choose between, they are two ORDERS
+    // of the same paper (plus the empty state), so the header toggle picks
+    // between them and the sidebar is the process instead.
     widgets::Box          m_body;      // horizontal
-    widgets::StackSidebar m_sidebar;
     widgets::Stack        m_stack;
+
+    // ── s009: the header's view toggle ──────────────────────────────────────
+    // Sheet order is the paper as it prints (16|1); reading order is the book
+    // as it opens (2|3). s005 kept them on separate surfaces because the two
+    // number the same paper differently; the toggle keeps that promise by
+    // naming the mode on every page it shows (m_*_tag).
+    widgets::ToggleButton m_mode_sheet;
+    widgets::ToggleButton m_mode_read;
+    bool                  m_reading_mode = false;
+    widgets::Label        m_sheet_tag;
+    widgets::Label        m_read_tag;
+
+    // ── s009: the process sidebar ───────────────────────────────────────────
+    widgets::ScrolledWindow m_side_scroll;
+    widgets::Box            m_side_box;      // vertical: the sections, in order
+    widgets::Expander       m_sec_book, m_sec_paper, m_sec_cal,
+                            m_sec_sigs, m_sec_pre, m_sec_print;
+    // A section's state, in words, on its header row -- "Done", "Needs a
+    // look". Seeing these change is how a newcomer sees the job build up.
+    widgets::Label          m_chip_book, m_chip_paper, m_chip_cal, m_chip_sigs;
+    widgets::Label          m_cal_turn_label;   // what the press's back turn is, in words
+    widgets::Label          m_print_note;       // why Export is grey, when it is
+    // The signatures as a LIST. The scope dropdown (m_sig_drop) is still the
+    // single source of truth for which gathering is under review -- every
+    // helper reads it -- and is no longer shown; this list drives it and
+    // follows it. One selection, still.
+    widgets::ListBox        m_sig_list;
+
+    widgets::Box            m_empty_page;    // vertical: no book open
 
     // The recents "live page": a label + a scrolling list rebuilt on change.
     widgets::Box            m_recents_page;   // vertical
@@ -185,6 +275,28 @@ private:
     widgets::Label     m_report_label;     // the honest line: fit, gutter, creep, back turn
     widgets::Button    m_sheet_prev, m_sheet_next;
     widgets::Button    m_sig_prev,   m_sig_next;
+    // s007: the calibration sheet. Sits beside the PRESS dropdown, not beside
+    // the navigation, because it is a fact about the machine and not about the
+    // book -- and it is the one control on this page that works with no
+    // document open.
+    widgets::Button    m_cal_button;
+
+    // ── s007: the project (req 7) ───────────────────────────────────────────
+    // The FOLDER is the identity, not the record: everything the app does to a
+    // project it does to a directory, and holding the path here means no
+    // handler has to re-derive where it is. Empty means no project open, which
+    // is a real and ordinary state -- Quire opened a PDF long before it could
+    // archive one, and it still can.
+    std::string   m_project_folder;
+    core::Project m_project;
+    // Held so their sensitivity can be driven. Four of the five verbs are
+    // meaningless with no project open, and a greyed row says that better than
+    // an error would.
+    Glib::RefPtr<Gio::SimpleAction> m_act_project_save;
+    Glib::RefPtr<Gio::SimpleAction> m_act_project_export;
+    Glib::RefPtr<Gio::SimpleAction> m_act_project_close;
+    Glib::RefPtr<Gio::SimpleAction> m_act_project_new;
+    widgets::Label m_project_label;   // the archive's own state, in words
 
     // The About window: a hide-on-close singleton, built lazily on first open.
     std::unique_ptr<AboutWindow>    m_about;

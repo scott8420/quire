@@ -5,6 +5,7 @@
 #include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
 #include <gtkmm/dropdown.h>
+#include <gtkmm/expander.h>
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
@@ -13,6 +14,7 @@
 #include <gtkmm/spinbutton.h>
 #include <gtkmm/stack.h>
 #include <gtkmm/stacksidebar.h>
+#include <gtkmm/togglebutton.h>
 
 // The wrapper aliases. Widen on demand, not for symmetry (CANON). Each line is
 // the whole cost of making a GTK widget name-mandatory in Quire's app code.
@@ -32,5 +34,8 @@ using MenuButton     = Named<Gtk::MenuButton>;
 using ScrolledWindow = Named<Gtk::ScrolledWindow>;
 using Stack          = Named<Gtk::Stack>;
 using StackSidebar   = Named<Gtk::StackSidebar>;
+// s009: the process sidebar (one Expander per step) and the view toggle.
+using Expander       = Named<Gtk::Expander>;
+using ToggleButton   = Named<Gtk::ToggleButton>;
 
 }  // namespace quire::widgets

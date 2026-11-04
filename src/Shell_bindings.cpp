@@ -2,7 +2,10 @@
 #include "Log.hpp"
 #include "core/Recents.hpp"
 
+#include <gdk/gdkkeysyms.h>
 #include <giomm/simpleactiongroup.h>
+#include <gtkmm/editable.h>
+#include <gtkmm/eventcontrollerkey.h>
 #include <glibmm/variant.h>
 
 #include <filesystem>
@@ -35,6 +38,22 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     add_action("sig-prev",   [this]() { on_signature_step(-1); });
     add_action("sig-next",   [this]() { on_signature_step(+1); });
 
+    add_action("cal-sheet",     sigc::mem_fun(*this, &Shell::on_cal_sheet));
+
+    // s007 -- the project verbs (req 7). New is held as well as the other
+    // three: it needs an open PDF, because a project folder exists to CONTAIN a
+    // manuscript and there is nothing to copy in without one. A greyed row
+    // states that precondition; an error dialog would only announce it after
+    // Scott had already gone looking for a folder.
+    m_act_project_new    = add_action("project-new",
+                               sigc::mem_fun(*this, &Shell::on_project_new));
+    add_action("project-open",   sigc::mem_fun(*this, &Shell::on_project_open));
+    m_act_project_save   = add_action("project-save",
+                               sigc::mem_fun(*this, &Shell::on_project_save));
+    m_act_project_export = add_action("project-export",
+                               sigc::mem_fun(*this, &Shell::on_project_export));
+    m_act_project_close  = add_action("project-close",
+                               sigc::mem_fun(*this, &Shell::on_project_close));
     add_action("about",         sigc::mem_fun(*this, &Shell::on_about));
     add_action("shortcuts",     sigc::mem_fun(*this, &Shell::on_shortcuts));
     add_action("quit",          [this]() { close(); });
@@ -96,6 +115,54 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     // reason the Shell owns the page number rather than either view.
     m_sig_drop.property_selected().signal_changed().connect(
         sigc::mem_fun(*this, &Shell::on_signature_scope));
+
+    // s009: the view toggle. Only the button becoming ACTIVE acts -- a group
+    // emits toggled on both members, and acting on the one turning off as well
+    // would run the switch twice.
+    m_mode_sheet.signal_toggled().connect([this]() {
+        if (m_mode_sheet.get_active()) on_view_mode(false);
+    });
+    m_mode_read.signal_toggled().connect([this]() {
+        if (m_mode_read.get_active()) on_view_mode(true);
+    });
+
+    bind_navigation_keys();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The bare arrow keys -- a CONTROLLER, deliberately, and not an accelerator.
+//
+// The registry's Preview section already carried the argument against binding
+// these as accels, and the argument is still right: an accel fires REGARDLESS
+// OF FOCUS, so `Left` on win.page-prev would take the left arrow away from the
+// extent field the moment Scott tried to move a caret inside a number he was
+// typing. That is a dead key with no visible cause, which is the worst kind.
+//
+// What was wrong was the conclusion, not the reasoning. "Not an accelerator"
+// does not mean "not available" -- it means the key has to be handled somewhere
+// that can SEE the focus, and a controller can. So:
+//
+//   CAPTURE phase, so the arrows reach us before the focused widget. Bubble
+//   would have been the lazy choice and it fails the case that matters: the
+//   thumbnail strip is a row of focusable buttons, and one click puts focus on
+//   a button that eats arrows for focus movement. Scott clicks a thumbnail and
+//   then presses Left; under bubble, nothing pages.
+//
+//   AND YIELD TO ANYTHING EDITABLE. Seeing the key first is only safe if we
+//   hand it back when a caret wants it. `Gtk::Editable` is the one test that
+//   catches every case -- the extent spin's inner Gtk::Text is an Editable, so
+//   typing an extent keeps its arrows without this file naming that widget.
+//
+// The registry documents these as DOC-ONLY rows (accels listed, action empty):
+// they are real keys a reader needs, and they are not in the accel table. That
+// is exactly the case the doc-only row was built for.
+// ─────────────────────────────────────────────────────────────────────────────
+void Shell::bind_navigation_keys() {  // bindings: the bare arrow keys
+    auto keys = Gtk::EventControllerKey::create();
+    keys->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    keys->signal_key_pressed().connect(
+        sigc::mem_fun(*this, &Shell::on_navigation_key), false);
+    add_controller(keys);
 }
 
 }  // namespace quire

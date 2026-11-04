@@ -131,21 +131,76 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
          "Previous signature"},
         {"Imposed sheets", "win.sig-next",   {"<Ctrl><Alt>Page_Down"}, "",
          "Next signature"},
+        // s007, Scott's ask. DOC-ONLY: handled by the Shell's capture-phase key
+        // controller, not by the accel table, so that they yield to a caret and
+        // so that one chord can mean the SIDE here and the PAGE on the preview
+        // page. An accel could do neither -- it fires regardless of focus and
+        // regardless of surface. The `accels` vector stays EMPTY because in this
+        // registry a non-empty accels means WIRED (a selftest has held that
+        // since s001); the display goes through format_accel anyway, so there is
+        // still exactly one place that turns a chord into glyphs.
+        {"Imposed sheets", "", {}, format_accel("Left"),       "Previous sheet side"},
+        {"Imposed sheets", "", {}, format_accel("Right"),      "Next sheet side"},
+        {"Imposed sheets", "", {}, format_accel("<Alt>Left"),  "First side (of the scope)"},
+        {"Imposed sheets", "", {}, format_accel("<Alt>Right"), "Last side (of the scope)"},
 
         // ── Mouse ─────────────────────────────────────────────────────────────
         // Doc-only: a gesture is not a GAction, but the reader still needs it.
         {"Mouse", "", {}, "Click a recent", "Open that PDF"},
         {"Mouse", "", {}, "Click a thumbnail", "Go to that page"},
 
+        // ── Press ─────────────────────────────────────────────────────────────
+        // s007. The registration check is a fact about the MACHINE, so it gets
+        // its own section rather than living under the sheets it will be used
+        // to print. It needs no document open.
+        {"Press", "win.cal-sheet", {"<Ctrl>t"}, "",
+         "Save a registration check sheet"},
+
         // ── Preview ───────────────────────────────────────────────────────────
         // Page_Up/Page_Down rather than the arrows: the arrows belong to
         // whatever has focus, and the thumbnail strip is a scroller full of
         // focusable buttons. An accel fires regardless of focus, so binding one
         // to Left would take the arrow keys away from the strip.
-        {"Preview", "win.page-prev",  {"Page_Up"},     "", "Previous page"},
-        {"Preview", "win.page-next",  {"Page_Down"},   "", "Next page"},
+        {"Preview", "win.page-prev",  {"Page_Up"},     "", "Previous spread"},
+        {"Preview", "win.page-next",  {"Page_Down"},   "", "Next spread"},
         {"Preview", "win.page-first", {"<Ctrl>Home"},  "", "First page"},
         {"Preview", "win.page-last",  {"<Ctrl>End"},   "", "Last page"},
+        // s007. The paragraph above explains why the arrows were left unbound;
+        // it argued correctly and then concluded wrongly. "Not an accelerator"
+        // is not "not available": a controller that can see the focus hands the
+        // key back to a text field and still pages everywhere else. So these are
+        // doc-only rows -- real keys, absent from the accel table. Ctrl+Home/End
+        // stay, because they keep working while a caret owns the arrows.
+        {"Preview", "", {}, format_accel("Left"),       "Previous page"},
+        {"Preview", "", {}, format_accel("Right"),      "Next page"},
+        {"Preview", "", {}, format_accel("<Alt>Left"),  "First page"},
+        {"Preview", "", {}, format_accel("<Alt>Right"), "Last page"},
+
+        // ── Project ───────────────────────────────────────────────────────────
+        // s008, and this is a gap rather than an addition: requirement 7 landed
+        // five verbs in the hamburger menu at s007 and registered NONE of them
+        // here. The registry is the only list, so absent from it meant absent
+        // twice over -- no accelerator, and no row in the window Scott would
+        // open to find out whether one existed. Reaching for Ctrl+S and then
+        // reading the reference are the two ways of asking "can I save this",
+        // and both answered no.
+        //
+        // Ctrl+Shift+O for the project, because Ctrl+O is already the
+        // manuscript and the shift is the conventional "the bigger thing that
+        // contains it". Ctrl+Shift+N follows it for symmetry. Ctrl+E exports
+        // and Ctrl+W closes the PROJECT, not the window -- Quire has one window
+        // and no tabs, so the usual meaning of Ctrl+W is free and closing the
+        // book is the nearest thing to it.
+        {"Project", "win.project-new",    {"<Ctrl><Shift>n"}, "",
+         "New project folder for the open manuscript"},
+        {"Project", "win.project-open",   {"<Ctrl><Shift>o"}, "",
+         "Open a project folder"},
+        {"Project", "win.project-save",   {"<Ctrl>s"}, "",
+         "Save the project record"},
+        {"Project", "win.project-export", {"<Ctrl>e"}, "",
+         "Export the signatures into the project folder"},
+        {"Project", "win.project-close",  {"<Ctrl>w"}, "",
+         "Close the project (the window stays)"},
 
     };
     return kReg;
