@@ -169,6 +169,28 @@ void ImposedView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr,
     draw_slot(cr, sh.left,  /*is_left=*/true,  chip_lx, chip_ly);
     draw_slot(cr, sh.right, /*is_left=*/false, chip_rx, chip_ry);
 
+    // s010 3b: the collating mark. Ink, not furniture -- it goes on the paper,
+    // so the preview draws it, from the same rectangle and strokes.
+    if (sh.has_mark) {
+        const auto& m = sh.mark;
+        cr->save();
+        const double v = 1.0 - m.gray;
+        cr->set_source_rgb(v, v, v);
+        cr->rectangle(m.x_pt, m.y_pt, m.w_pt, m.h_pt);
+        cr->fill();
+        cr->set_source_rgb(1.0, 1.0, 1.0);
+        cr->set_line_width(m.stroke_pt);
+        cr->set_line_cap(Cairo::Context::LineCap::ROUND);
+        cr->set_line_join(Cairo::Context::LineJoin::ROUND);
+        for (const auto& pl : m.strokes) {
+            for (size_t i = 0; i < pl.size(); ++i)
+                (i == 0 ? cr->move_to(pl[i].first, pl[i].second)
+                        : cr->line_to(pl[i].first, pl[i].second));
+            cr->stroke();
+        }
+        cr->restore();
+    }
+
     // The sheet edge.
     cr->set_source_rgba(0.0, 0.0, 0.0, 0.70);
     cr->set_line_width(hair);

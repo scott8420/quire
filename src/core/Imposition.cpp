@@ -276,6 +276,17 @@ ImposedBook impose(const SignaturePlan& plan, const Paper& paper,
                     std::min({book.min_gutter_pt, out.left.gutter_pt,
                               out.right.gutter_pt});
 
+                // s010 3b: the collating mark -- sheet 1 front of each
+                // signature only, on the IMAGE's fold (it moves with the
+                // centring, like the pages), from the page head.
+                if (opts.marks.enabled && k == 0 && side == SheetSide::Front) {
+                    const double fold_img = (out.left.x_pt + sw + out.right.x_pt) / 2.0;
+                    bool ok = false;
+                    out.mark = build_mark(si, sig_count, fold_img, out.left.y_pt + sh, sh,
+                                          opts.marks, ok);
+                    out.has_mark = ok;
+                }
+
                 book.sheets.push_back(out);
             }
         }

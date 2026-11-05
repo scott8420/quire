@@ -2,6 +2,7 @@
 #include "widgets/Named.hpp"
 
 #include <gtkmm/box.h>
+#include <gtkmm/checkbutton.h>
 #include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
 #include <gtkmm/dropdown.h>
@@ -22,6 +23,7 @@
 namespace quire::widgets {
 
 using Box            = Named<Gtk::Box>;
+using CheckButton    = Named<Gtk::CheckButton>;   // s010 3b
 using Button         = Named<Gtk::Button>;
 // s003. DrawingArea and Label arrive unregistered in the thumbnail strip (one
 // pair per page); DropDown and SpinButton are the plan page's two inputs.

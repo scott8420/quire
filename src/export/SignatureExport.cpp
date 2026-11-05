@@ -262,6 +262,25 @@ ExportResult export_signatures(const core::ImposedBook& book,
                     ++out_file.placed;
                 }
 
+                // s010 3b: the collating mark, over the pages, under the same
+                // press matrix -- the one ink that is not a page (ARCHITECTURE).
+                if (s->has_mark) {
+                    const core::CollatingMark& m = s->mark;
+                    content += "q\n";
+                    content += cm_operator(s->press_matrix);
+                    content += fmt_num(1.0 - m.gray) + " g\n";
+                    content += fmt_num(m.x_pt) + " " + fmt_num(m.y_pt) + " " +
+                               fmt_num(m.w_pt) + " " + fmt_num(m.h_pt) + " re f\n";
+                    content += "1 G " + fmt_num(m.stroke_pt) + " w 1 J 1 j\n";
+                    for (const auto& pl : m.strokes) {
+                        for (size_t i = 0; i < pl.size(); ++i)
+                            content += fmt_num(pl[i].first) + " " + fmt_num(pl[i].second) +
+                                       (i == 0 ? " m\n" : " l\n");
+                        content += "S\n";
+                    }
+                    content += "Q\n";
+                }
+
                 QPDFObjectHandle resources = QPDFObjectHandle::newDictionary();
                 resources.replaceKey("/XObject", xobjects);
 

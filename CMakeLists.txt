@@ -46,6 +46,26 @@ if(NOT QPDF_FOUND)
     endif()
 endif()
 find_package(spdlog REQUIRED)
+# s010 chunk 3 -- libcups, for WATCHING the run (job state, printer-state-
+# reasons such as media-jam). GTK's print dialog still does the sending; this
+# only asks cupsd questions. Same shape as qpdf: pkg-config if it has a .pc,
+# else the header and library directly, else say the package to install.
+pkg_check_modules(CUPS QUIET cups)
+if(NOT CUPS_FOUND)
+    find_path(CUPS_INCLUDE_DIR cups/cups.h)
+    find_library(CUPS_LIBRARY NAMES cups)
+    if(CUPS_INCLUDE_DIR AND CUPS_LIBRARY)
+        set(CUPS_INCLUDE_DIRS "${CUPS_INCLUDE_DIR}")
+        set(CUPS_LIBRARIES    "${CUPS_LIBRARY}")
+        message(STATUS "Found libcups without pkg-config: ${CUPS_LIBRARY}")
+    else()
+        message(FATAL_ERROR
+            "libcups development files not found (needed to watch the print run, s010).\n"
+            "  Fedora/RHEL:   sudo dnf install cups-devel\n"
+            "  Debian/Ubuntu: sudo apt install libcups2-dev\n"
+            "  Arch:          sudo pacman -S libcups")
+    endif()
+endif()
 
 # ── quire_core -- the GTK-free core (the model side of the one real seam) ──────
 # No gtkmm on this library's link line, BY DESIGN: a stray UI include under
@@ -64,6 +84,9 @@ add_library(quire_core STATIC
     src/core/Paper.cpp
     src/core/Press.cpp
     src/core/PrintOptions.cpp   # s009 3c: what the print dialog is preset to, as data
+    src/core/CollatingMarks.cpp # s010 3b: the stair on the spine
+    src/core/Preflight.cpp      # s010: preflight findings, worst first
+    src/core/PrintRun.cpp       # s010: req 8, the run as a persisted state machine
     # s006 -- the persistence pump for the two remembered things. Encode and
     # decode adjacent in one file so a write can't skew from its read; the
     # caller resolves the path, so the core still doesn't know what XDG is. The
@@ -180,9 +203,12 @@ add_executable(quire
     src/Shell_bindings.cpp
     src/Shell_handlers.cpp
     src/Shell_helpers.cpp
+    src/Shell_print.cpp     # s010: the signature run (req 8)
+    src/PrintSpool.cpp      # s010: the ONE TU with <cups/cups.h>; watches the run
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
     src/StockEditor.cpp
+    src/PressEditor.cpp     # s010 chunk 4: presses.json gets an editor
     # s003 -- the first surfaces with a visual channel (req 1, 2). PdfDoc is the
     # ONLY translation unit in the project that includes <poppler.h>; PageView
     # and ThumbStrip go through it and know nothing of poppler.
@@ -204,7 +230,7 @@ add_executable(quire
     src/Registry.cpp
     src/Log.cpp
 )
-target_include_directories(quire PRIVATE include ${GTKMM_INCLUDE_DIRS} ${POPPLER_INCLUDE_DIRS})
-target_link_libraries(quire     PRIVATE ${GTKMM_LIBRARIES} ${POPPLER_LIBRARIES} quire_core quire_export spdlog::spdlog)
+target_include_directories(quire PRIVATE include ${GTKMM_INCLUDE_DIRS} ${POPPLER_INCLUDE_DIRS} ${CUPS_INCLUDE_DIRS})
+target_link_libraries(quire     PRIVATE ${GTKMM_LIBRARIES} ${POPPLER_LIBRARIES} ${CUPS_LIBRARIES} quire_core quire_export spdlog::spdlog)
 target_link_directories(quire   PRIVATE ${GTKMM_LIBRARY_DIRS} ${POPPLER_LIBRARY_DIRS})
 target_compile_options(quire    PRIVATE ${GTKMM_CFLAGS_OTHER} ${POPPLER_CFLAGS_OTHER})

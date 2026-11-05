@@ -1,4 +1,6 @@
 #include "Shell.hpp"
+#include "core/Preflight.hpp"
+#include <gtkmm/separator.h>
 #include "PageView.hpp"
 #include "ThumbStrip.hpp"
 #include "ImposedView.hpp"
@@ -454,19 +456,10 @@ void Shell::sync_navigator_values() {  // helper: the navigator's values
         // Rounded to the tenth ONCE, here, so the label, the spins and the
         // handlers all mean the same number (half of 8.5 in is 107.95 mm;
         // printf and std::round disagreed about it).
-        auto to_tenth = [](double v) { return std::round(v * 10.0) / 10.0; };
-        const double exp_x = paper ? to_tenth(paper->long_edge_pt()  / 2.0 / core::kPtPerMm) : 0.0;
-        const double exp_y = paper ? to_tenth(paper->short_edge_pt() / 2.0 / core::kPtPerMm) : 0.0;
         {
-            char t[32];
             const std::string diag = true_mm > 0 ? std::to_string(true_mm) + ".0" : "\u2014";
             if (m_exp_scale_a) m_exp_scale_a->set_text(diag);
             if (m_exp_scale_b) m_exp_scale_b->set_text(diag);
-            // Centring is read off the centre scale: on a centred sheet the
-            // crease crosses it at zero.
-            (void)t;
-            for (auto* l : m_exp_x) if (l) l->set_text("0.0");
-            for (auto* l : m_exp_y) if (l) l->set_text("0.0");
         }
         // The centring, in the arrows' own words: how far each side's image
         // has been MOVED, and which way.
@@ -516,31 +509,6 @@ void Shell::sync_navigator_values() {  // helper: the navigator's values
         if (!m_check_spin.has_focus() && true_mm > 0 &&
             std::abs(m_check_spin.get_value() - true_mm) > 50.0)
             m_check_spin.set_value(true_mm);   // a different stock's line; start near it
-        // Centring spins: filled from the press only when the press's values
-        // change, so a half-typed set of four is never overwritten mid-entry.
-        if (press) {
-            char key[160];
-            std::snprintf(key, sizeof key, "%s|%.4f|%.4f|%.4f|%.4f", press->name.c_str(),
-                          press->front_offset.dx_pt, press->front_offset.dy_pt,
-                          press->back_offset.dx_pt, press->back_offset.dy_pt);
-            if (m_cen_shown_for != key) {
-                m_cen_shown_for = key;
-                // The reading is where the spread LANDED; the stored offset is
-                // the opposite move. Show the reading.
-                auto r = [](double pt) {
-                    return std::round(core::landed_from_offset_mm(pt) * 10.0) / 10.0;
-                };
-                m_cen_fx.set_value(r(press->front_offset.dx_pt));
-                m_cen_fy.set_value(r(press->front_offset.dy_pt));
-                m_cen_bx.set_value(r(press->back_offset.dx_pt));
-                m_cen_by.set_value(r(press->back_offset.dy_pt));
-            }
-            // The corrected sheet's centring actuals start at expected: zero.
-            (void)exp_x; (void)exp_y;
-        }
-        for (auto* s : {&m_cen_bx, &m_cen_by, &m_chk_bx, &m_chk_by})
-            s->set_sensitive(press && press->duplex);
-        m_cen_record.set_sensitive(press != nullptr);
         const bool can_record = press && true_mm > 0;
         m_scale_record.set_sensitive(can_record);
         m_scale_forget.set_sensitive(press && press->scale.measured());
@@ -551,22 +519,24 @@ void Shell::sync_navigator_values() {  // helper: the navigator's values
         m_check_compare.set_sensitive(press && press->scale.measured());
     }
 
-    // Preflight: the verdict in one line, the whole report on its page.
+    // Preflight: the tally, then each thing that needs a look by its verdict.
     {
         std::string v;
         if (m_book.empty()) {
             v = "<i>Nothing on sheets yet</i>";
         } else {
-            char g[64];
-            std::snprintf(g, sizeof g, "closest to fold %.2f pt", m_book.min_gutter_pt);
-            v = esc(core::sheet_fit_name(m_book.fit)) + "\n" + g;
-            v += m_book.creep_applied ? "\ncreep applied" : "\ncreep not applied";
+            v = esc(core::preflight_tally(m_findings));
+            for (const auto& f : m_findings)
+                if (f.level != core::FindingLevel::Ok) v += "\n" + esc(f.title + ": " + f.verdict);
         }
         m_sum_pre.set_markup(small(v));
     }
 
-    // Print: what Export would do now, or why it can't.
-    m_sum_print.set_markup(small(esc(m_print_note.get_text())));
+    // Print: the run once there is one; otherwise why it can't start.
+    if (!m_run.history.empty() && !m_run_stale)
+        m_sum_print.set_markup(small(esc(m_run.summary())));
+    else
+        m_sum_print.set_markup(small(esc(m_print_note.get_text())));
 }
 
 void Shell::sync_signature_list() {  // helper: the sidebar list follows the scope
@@ -890,6 +860,8 @@ void Shell::sync_project_ui() {  // helper: title, project line, action sensitiv
     else
         m_print_note.set_text("Writes each signature as its own PDF into the "
                               "project\u2019s signatures/ folder.");
+    sync_run();                // s010: the run follows the project and the plan
+    sync_marks_ui();           // s010 3b: a project brings its own marks
     sync_navigator_values();   // s009 3b: the Book and Print values follow the project
 
     if (!open) {
@@ -974,6 +946,7 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
     core::ImposeOptions opts;
     opts.source_width_pt  = sw;
     opts.source_height_pt = sh;
+    opts.marks            = m_project.marks;   // s010 3b: per book; defaults when no project
     m_book = core::impose(plan, *paper, *press, opts);
 
     if (m_imposed_view) {
@@ -1094,6 +1067,8 @@ void Shell::sync_imposed_ui() {  // helper: sheet label, nav sensitivity, the re
                   "one sheet as it will print \u2014 the fold down the middle, and "
                   "each slot labelled with the source page it carries.</i>");
         if (m_imposed_view) m_imposed_view->set_side(0);
+        m_findings.clear();
+        fill_preflight_rows();
         return;
     }
 
@@ -1103,147 +1078,98 @@ void Shell::sync_imposed_ui() {  // helper: sheet label, nav sensitivity, the re
     // Signature count is taken off the LAST side rather than held separately --
     // one fact, read where it lives.
     const int sig_count = m_book.sheets.back().signature_index + 1;
+    // s010: short, because the Reviewing dropdown now sits on the same bar.
     m_sheet_label.set_markup(
-        "<b>" + Glib::Markup::escape_text(sheet.label(sig_count)) + "</b>" +
-        "   \u00b7   side " + std::to_string(m_side + 1) + " of " +
+        "<b>Sig " + std::to_string(sheet.signature_index + 1) + "/" + std::to_string(sig_count) +
+        " \u00b7 sheet " + std::to_string(sheet.sheet_index + 1) + "/" +
+        std::to_string(sheet.sheets_in_signature) + " \u00b7 " +
+        (sheet.side == core::SheetSide::Front ? "front" : "back") + "</b>" +
+        "  \u00b7  side " + std::to_string(m_side + 1) + "/" +
         std::to_string(m_book.side_count()));
+    m_sheet_label.set_tooltip_text(sheet.label(sig_count));
 
     if (m_imposed_view) m_imposed_view->set_side(m_side);
 
     const core::Paper* paper = imposition_paper();
     const core::Press* press = imposition_press();
 
-    // ── The report line, and it is honest ───────────────────────────────────
-    // Every fact here is one the paper will make Scott care about. Nothing is
-    // suppressed for reading nicely, and the thing that has never been measured
-    // says so in those words.
-    std::string out;
+    // ── Preflight: findings, worst first (s010) ─────────────────────────────
+    // Scott: the s009 paragraph was "a blob of data with no clear understanding
+    // of emphasis". Each fact is now a row -- a mark, a title, the verdict in
+    // bold, the why underneath -- sorted so what needs him is at the top.
+    // What the rows SAY is core/Preflight's, where a test reads it.
+    core::PreflightInput pin;
+    pin.book  = &m_book;
+    pin.paper = paper;
+    pin.press = press;
+    pin.mixed_page_sizes = (m_source_sizes == PdfDoc::SourceSizes::Mixed);
+    pin.first_odd_page   = m_first_odd_page;
+    m_findings = core::preflight(pin);
+    m_report_label.set_markup("<b>" + Glib::Markup::escape_text(core::preflight_tally(m_findings)) +
+                              "</b>");
+    fill_preflight_rows();
+    sync_navigator_values();   // the Preflight summary reads these findings
+}
 
-    // 1. The source pages, and whether asking for ONE size was even legitimate.
-    const double src_w = sheet.left.width_pt, src_h = sheet.left.height_pt;
-    out += "Source pages " + pt(src_w) + " \u00d7 " + pt(src_h) + " pt (" +
-           inches_of(src_w) + " \u00d7 " + inches_of(src_h) + " in)";
-    if (m_source_sizes == PdfDoc::SourceSizes::Mixed) {
-        out += " \u2014 <b>but the pages are not all the same size.</b> Page " +
-               std::to_string(m_first_odd_page) +
-               " is the first that disagrees. The whole book is imposed on page "
-               "1's size, which is a misbind waiting to happen: check the "
-               "document before this goes on paper.";
-    } else {
-        out += " \u2014 all pages the same size.";
-    }
-    out += "\n";
+void Shell::fill_preflight_rows() {  // helper: one row per finding
+    while (auto* c = m_pre_rows.get_first_child()) m_pre_rows.remove(*c);
+    bool first = true;
+    for (const core::Finding& f : m_findings) {
+        if (!first)
+            m_pre_rows.append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL));
+        first = false;
 
-    // 2. The sheet, the stock, and the fit verdict -- three states, and the
-    //    middle one is Scott's normal case.
-    out += "Sheet " + pt(sheet.width_pt) + " \u00d7 " + pt(sheet.height_pt) +
-           " pt on " +
-           Glib::Markup::escape_text(paper ? paper->name : "unknown stock") +
-           " \u2014 <b>" +
-           Glib::Markup::escape_text(core::sheet_fit_name(m_book.fit)) +
-           "</b>";
-    if (m_book.fit == core::SheetFit::Slack)
-        out += " (" + pt(m_book.slack_x_pt) + " pt across, " +
-               pt(m_book.slack_y_pt) + " pt up, per page).";
-    else
-        out += ".";
-    out += "\n";
+        auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 14);
+        row->set_margin_top(10);
+        row->set_margin_bottom(10);
 
-    // 3. Creep -- the value ALWAYS, and the verdict separately, so a shift that
-    //    was computed and declined reads as a decision and not as a mystery.
-    out += "Creep: ";
-    if (!paper || !paper->has_caliper()) {
-        out += "<b>not measurable</b> \u2014 this stock has no caliper recorded, "
-               "so no push-out was computed.";
-    } else {
-        // The evidence for THIS gathering, from core/Creep -- the same call the
-        // engine made, so the number on screen is the number that placed the
-        // pages.
-        core::Signature here;
-        here.pages      = sheet.signature_pages;
-        here.start_page = 1;
-        const core::CreepReport cr = core::creep_for(here, *paper);
-        out += "computed " + pt(cr.max_shift_pt) + " pt across " +
-               std::to_string(sheet.sheets_in_signature) + " sheets, threshold " +
-               pt(core::kCreepThresholdPt) + " pt \u2014 <b>" +
-               (m_book.creep_applied ? "applied" : "not applied") + "</b>";
-        if (m_book.creep_applied)
-            out += ", largest shift on this book " + pt(m_book.max_creep_pt) + " pt.";
-        else
-            out += ".";
-    }
-    out += "\n";
+        const char* glyph = "\u2713";   // check
+        const char* cls   = "success";
+        if (f.level == core::FindingLevel::Look)       { glyph = "!"; cls = "warning"; }
+        if (f.level == core::FindingLevel::Unmeasured) { glyph = "?"; cls = "accent"; }
+        auto* mark = Gtk::make_managed<Gtk::Label>();
+        mark->set_markup(std::string("<span size='x-large' weight='bold'>") + glyph + "</span>");
+        mark->add_css_class(cls);
+        mark->set_valign(Gtk::Align::START);
+        mark->set_size_request(24, -1);
+        row->append(*mark);
 
-    // 4. The gutter, signed. Negative means a page box crossed the fold, which
-    //    on an exactly-filling sheet with creep on it WILL. Reported, never
-    //    clamped -- and still open as a binder's call.
-    out += "Closest approach to the fold: <b>" + pt(m_book.min_gutter_pt) +
-           " pt</b>";
-    if (m_book.min_gutter_pt < 0.0) {
-        // NAME THE CAUSE. Two different things push a page box over the fold on
-        // an exactly-filling sheet, and they are not the same decision: creep is
-        // a compensation Quire chose to apply, the back offset is a registration
-        // correction Scott measured off the press. Reporting the number without
-        // saying which one moved it invites the wrong fix.
-        const bool by_offset = press && press->duplex && !press->back_offset.is_zero();
-        out += " \u2014 negative: at least one page box crosses the fold";
-        if (m_book.creep_applied && by_offset)
-            out += ", from creep compensation and the back registration offset "
-                   "together.";
-        else if (m_book.creep_applied)
-            out += ". On an exactly-filling sheet that is what compensating creep "
-                   "costs.";
-        else if (by_offset)
-            out += " \u2014 <b>and it is the back offset, not creep.</b> The whole "
-                   "back side shifts " + pt(press->back_offset.dx_pt) +
-                   " pt to register against the front, so on a sheet with no slack "
-                   "one page moves that far over the fold and the other gains the "
-                   "same gutter.";
-        else
-            out += ".";
-        out += " Whether to accept it is yours, not the engine's.";
-    } else {
-        out += ".";
-    }
-    out += "\n";
+        auto* col = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 3);
+        col->set_hexpand(true);
 
-    // 5. The duplex turn. Last, because it is the one that costs a whole
-    //    gathering when it is wrong, and because Unknown is a real third state
-    //    that must not be reported as though it had been checked.
-    if (press) {
-        out += Glib::Markup::escape_text(press->name) + ": ";
-        if (!press->duplex) {
-            out += "<b>not a duplex press</b> \u2014 back sides carry no "
-                   "registration offset here.";
-        } else {
-            out += "front offset " + pt(press->front_offset.dx_pt) + ", " +
-                   pt(press->front_offset.dy_pt) + " pt; back offset " +
-                   pt(press->back_offset.dx_pt) + ", " +
-                   pt(press->back_offset.dy_pt) + " pt; duplex back turn is <b>" +
-                   Glib::Markup::escape_text(core::duplex_back_name(press->back_turn)) +
-                   "</b>";
-            if (press->back_turn == core::DuplexBack::Unknown)
-                out += " \u2014 <b>never measured.</b> Laid out as aligned so there "
-                       "is something to draw. If the press turns the sheet the "
-                       "other way, every back side prints upside down.";
-            else
-                out += ".";
+        auto* head = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        auto* title = Gtk::make_managed<Gtk::Label>(f.title);
+        title->add_css_class("dim-label");
+        title->set_xalign(0.0f);
+        title->set_hexpand(true);
+        head->append(*title);
+        if (f.level != core::FindingLevel::Ok) {
+            auto* lvl = Gtk::make_managed<Gtk::Label>(core::finding_level_name(f.level));
+            lvl->add_css_class(cls);
+            head->append(*lvl);
         }
+        col->append(*head);
 
-        // 6. s009: the scale the export applies. Reported in the ratio's own
-        //    terms, and an unmeasured press says it is exporting 1:1 because
-        //    nobody measured it -- not that it measured true.
-        out += "\nScale: ";
-        if (press->scale.measured())
-            out += "<b>" + Glib::Markup::escape_text(press->scale.describe()) +
-                   "</b> \u2014 the export enlarges every side by that much about "
-                   "the sheet centre, so print it at 100%.";
-        else
-            out += "<b>never measured</b> \u2014 exported 1:1. Print the "
-                   "calibration sheet and measure its diagonal.";
+        auto* verdict = Gtk::make_managed<Gtk::Label>();
+        verdict->set_markup("<span size='large' weight='bold'>" +
+                            Glib::Markup::escape_text(f.verdict) + "</span>");
+        verdict->set_xalign(0.0f);
+        verdict->set_wrap(true);
+        verdict->set_selectable(true);
+        col->append(*verdict);
+
+        if (!f.detail.empty()) {
+            auto* detail = Gtk::make_managed<Gtk::Label>(f.detail);
+            detail->add_css_class("dim-label");
+            detail->set_xalign(0.0f);
+            detail->set_wrap(true);
+            detail->set_max_width_chars(64);
+            detail->set_selectable(true);
+            col->append(*detail);
+        }
+        row->append(*col);
+        m_pre_rows.append(*row);
     }
-
-    m_report_label.set_markup(out);
 }
 
 }  // namespace quire

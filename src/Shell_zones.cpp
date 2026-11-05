@@ -262,12 +262,19 @@ void Shell::build_imposed_page() {  // zone: the imposed sheets (req 3)
     m_sig_drop.set_sensitive(false);          // nothing planned yet
     m_sig_drop.set_hexpand(false);
 
-    // s009: the dropdown is no longer SHOWN -- the Signatures section's list
-    // drives it -- but it stays the one record of the scope, so every helper
-    // that reads it is unchanged. It is parented nowhere on purpose.
+    // s010 (Scott): the dropdown is SHOWN again, in the viewer -- "a way to
+    // dropdown to choose which sig to review". s009 had hidden it behind the
+    // sidebar list; both now drive the same one record of the scope.
+    m_sig_scope_label.add_css_class("dim-label");
 
     m_sheet_tag.set_markup("<b>Sheet order</b> \u00b7 as it prints");
+    // s010: hidden -- the header's Sheet order / Reading order toggle already
+    // says which view this is, and the bar needs the room for the dropdown.
+    m_sheet_tag.set_visible(false);
     m_sheet_tag.set_xalign(0.0f);
+    bar->append(m_sig_scope_label);
+    bar->append(m_sig_drop);
+    m_sig_drop.set_margin_end(12);
     bar->append(m_sheet_tag);
     bar->append(m_sheet_label);
     bar->append(m_sig_prev);
@@ -466,6 +473,38 @@ void Shell::build_section_pages() {  // zone: one viewer page per section
         p->append(m_doc_label);
         p->append(*page_field("Extent and binding"));
         p->append(m_plan_page);
+        // s010 3b: the collating marks -- Scott's bench numbers as defaults.
+        p->append(*page_field("Collating marks"));
+        {
+            auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+            m_marks_on.set_label("Print the stair on each signature's spine fold");
+            row->append(m_marks_on);
+            p->append(*row);
+            auto* row2 = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+            auto num = [&](widgets::SpinButton& sb, double lo, double hi, double step, int digits,
+                           const char* label, const char* unit) {
+                sb.set_adjustment(Gtk::Adjustment::create(lo, lo, hi, step, step * 4));
+                sb.set_digits(digits);
+                sb.set_numeric(true);
+                sb.set_width_chars(5);
+                row2->append(*Gtk::make_managed<Gtk::Label>(label));
+                row2->append(sb);
+                auto* u = Gtk::make_managed<Gtk::Label>(unit);
+                u->add_css_class("dim-label");
+                u->set_margin_end(10);
+                row2->append(*u);
+            };
+            num(m_marks_gray,   10, 100, 5,     0, "Tone", "%");
+            num(m_marks_waste,  0, 0.5, 0.0625, 4, "Waste", "in");
+            num(m_marks_kettle, 0, 1.5, 0.0625, 4, "Kettle stitch", "in from trim");
+            p->append(*row2);
+            prose(m_marks_note);
+            m_marks_note.add_css_class("dim-label");
+            p->append(m_marks_note);
+            m_marks_on.signal_toggled().connect([this]() { on_marks_changed(); });
+            for (auto* sb : {&m_marks_gray, &m_marks_waste, &m_marks_kettle})
+                sb->signal_value_changed().connect([this]() { on_marks_changed(); });
+        }
         p->append(*page_field("Project"));
         prose(m_project_label);
         p->append(m_project_label);
@@ -495,6 +534,13 @@ void Shell::build_section_pages() {  // zone: one viewer page per section
         p->append(m_press_drop);
         prose(m_press_detail);
         p->append(m_press_detail);
+        // s010 chunk 4: presses.json gets an editor, as papers.json did.
+        m_press_edit.set_label("Edit printers\u2026");
+        m_press_edit.set_tooltip_text("Add, change or remove printers -- name, sheet size, "
+                                      "duplex, queue, cartridge");
+        m_press_edit.set_halign(Gtk::Align::START);
+        m_press_edit.signal_clicked().connect([this]() { on_press_edit(); });
+        p->append(m_press_edit);
     }
 
     // 3 -- Calibrate. s009, Scott's layout: two sheets, each with its print
@@ -678,18 +724,94 @@ void Shell::build_section_pages() {  // zone: one viewer page per section
             "the calls are yours.");
         prose(m_report_label);
         m_report_label.set_selectable(true);
+        m_report_label.set_margin_bottom(6);
         p->append(m_report_label);
+        m_pre_rows.set_size_request(480, -1);
+        p->append(m_pre_rows);
     }
 
-    // 6 -- Print
+    // 6 -- Print (s010: the run)
     {
         auto* p = section_page(m_stack, "sec.print", 6, "Print",
-            "Today: each signature as its own PDF in the project folder.");
+            "Pick the signatures. Quire sends each as its own job, preset like the "
+            "calibration sheet, and stops after each one for you to check.");
+
+        auto* pick = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        pick->append(*Gtk::make_managed<Gtk::Label>("Signatures"));
+        for (auto* s : {&m_run_from, &m_run_to}) {
+            s->set_adjustment(Gtk::Adjustment::create(1, 1, 1, 1, 1));
+            s->set_digits(0);
+            s->set_numeric(true);
+            s->set_width_chars(3);
+        }
+        pick->append(m_run_from);
+        pick->append(*Gtk::make_managed<Gtk::Label>("to"));
+        pick->append(m_run_to);
+        m_run_book.set_label("Whole book");
+        m_run_book.signal_clicked().connect([this]() {
+            m_run_from.set_value(1);
+            m_run_to.set_value(m_run_to.get_adjustment()->get_upper());
+        });
+        pick->append(m_run_book);
+        m_run_print.set_label("Print\u2026");
+        m_run_print.add_css_class("suggested-action");
+        m_run_print.set_margin_start(12);
+        m_run_print.signal_clicked().connect([this]() { on_run_print(); });
+        pick->append(m_run_print);
+        p->append(*pick);
+
+        // The question, when there is one.
+        m_run_review.set_margin_top(10);
+        m_run_review.set_margin_bottom(4);
+        m_run_review_title.set_xalign(0.0f);
+        m_run_review_title.set_wrap(true);
+        m_run_review.append(m_run_review_title);
+        auto* judge = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        m_run_accept.set_label("Accept \u2014 next signature");
+        m_run_accept.add_css_class("suggested-action");
+        m_run_accept.signal_clicked().connect([this]() { on_run_accept(); });
+        m_run_reprint.set_label("Reprint it");
+        m_run_reprint.add_css_class("destructive-action");
+        m_run_reprint.signal_clicked().connect([this]() { on_run_reprint(); });
+        judge->append(m_run_accept);
+        judge->append(m_run_reprint);
+        m_run_review.append(*judge);
+        m_run_review.set_visible(false);
+        p->append(m_run_review);
+
+        prose(m_run_status);
+        m_run_status.set_margin_top(6);
+        p->append(m_run_status);
+
+        auto* bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        bar->set_margin_top(10);
+        prose(m_run_tally);
+        m_run_tally.set_hexpand(true);
+        bar->append(m_run_tally);
+        m_run_stop.set_label("Stop");
+        m_run_stop.signal_clicked().connect([this]() { on_run_stop(); });
+        m_run_continue.set_label("Continue");
+        m_run_continue.signal_clicked().connect([this]() { on_run_continue(); });
+        m_run_restart.set_label("Start a new run");
+        m_run_restart.signal_clicked().connect([this]() { on_run_new(); });
+        bar->append(m_run_stop);
+        bar->append(m_run_continue);
+        bar->append(m_run_restart);
+        p->append(*bar);
+
+        m_run_rows.set_column_spacing(16);
+        m_run_rows.set_row_spacing(4);
+        m_run_rows.set_margin_top(6);
+        p->append(m_run_rows);
+
+        // Files only, for a print shop or another machine.
+        auto* sep = Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL);
+        sep->set_margin_top(16);
+        sep->set_margin_bottom(8);
+        p->append(*sep);
         auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         row->append(*verb("Save project", "win.project-save"));
-        auto* exp = verb("Export signatures…", "win.project-export");
-        exp->add_css_class("suggested-action");
-        row->append(*exp);
+        row->append(*verb("Export signatures only\u2026", "win.project-export"));
         p->append(*row);
         prose(m_print_note);
         m_print_note.add_css_class("dim-label");

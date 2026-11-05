@@ -28,4 +28,25 @@ std::vector<Queue> list_queues();
 int submit(const std::string& queue, const std::string& pdf, const std::string& title,
            const std::vector<core::PrintOption>& options, std::string& error);
 
+// ── s010 chunk 3: watching, not just sending ────────────────────────────────
+// Read-only questions to cupsd. Nothing here retries, resubmits or cancels:
+// the run decides what to do with the answers (core::classify_printer).
+enum class JobState { Unknown, Pending, Held, Processing, Stopped, Canceled, Aborted, Completed };
+const char* job_state_name(JobState);
+bool job_state_final(JobState);   // canceled, aborted, completed
+
+struct PrinterStatus {
+    bool found = false;               // false: not a CUPS queue (e.g. print to file)
+    int  state = 0;                   // IPP printer-state: 3 idle, 4 processing, 5 stopped
+    std::vector<std::string> reasons; // printer-state-reasons keywords
+    std::string message;              // printer-state-message, may be empty
+};
+PrinterStatus printer_status(const std::string& queue);
+
+// The newest job on `queue` whose title is `title`; 0 if none. `state` set
+// when found. Titles carry the signature, attempt and time, so an old job of
+// the same signature cannot be mistaken for this one.
+int find_job(const std::string& queue, const std::string& title, JobState& state);
+JobState job_state(const std::string& queue, int job_id);
+
 }  // namespace quire::spool

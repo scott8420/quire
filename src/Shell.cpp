@@ -1,4 +1,6 @@
 #include "Shell.hpp"
+#include "PressEditor.hpp"
+#include "StockEditor.hpp"
 #include "AboutWindow.hpp"      // complete type for ~unique_ptr<AboutWindow> in ~Shell()
 #include "ShortcutsDialog.hpp"  // ditto -- same singleton shape, same dtor requirement
 #include "StockEditor.hpp"      // ditto (s009)
@@ -56,15 +58,6 @@ Shell::Shell()
       m_check_spin("page.calibration_check_spin"),
       m_check_compare("page.calibration_check_compare"),
       m_check_result("page.calibration_check_result"),
-      m_cen_fx("page.centring_front_x"),
-      m_cen_fy("page.centring_front_y"),
-      m_cen_bx("page.centring_back_x"),
-      m_cen_by("page.centring_back_y"),
-      m_cen_record("page.centring_record"),
-      m_chk_fx("page.check_front_x"),
-      m_chk_fy("page.check_front_y"),
-      m_chk_bx("page.check_back_x"),
-      m_chk_by("page.check_back_y"),
       m_empty_page("shell.empty_page", Gtk::Orientation::VERTICAL),
       m_stock_detail("side.stock_detail"),
       m_stock_measure("side.stock_measure"),

@@ -1,4 +1,5 @@
 #pragma once
+#include "core/CollatingMarks.hpp"
 #include <string>
 #include <vector>
 
@@ -181,6 +182,12 @@ struct ImposedSheet {
     bool     pre_rotated = false;   // the TURN is in press_matrix
     double   press_scale = 1.0;     // true/measured; 1.0 when never measured
 
+    // s010 3b: the collating mark, paper space -- only on sheet 1 front of a
+    // signature, and only when marks are on and fit. Under press_matrix in the
+    // export like the pages; drawn by the preview because it is ink.
+    bool          has_mark = false;
+    CollatingMark mark;
+
     // "Signature 3 of 13 -- sheet 2 of 4, front"
     std::string label(int signature_count) const;
 };
@@ -206,6 +213,9 @@ struct ImposeOptions {
     // "pretend the paper has no thickness".
     bool   apply_creep        = true;
     double creep_threshold_pt = kCreepThresholdPt;
+
+    // s010 3b: collating marks on each signature's outer fold (core/CollatingMarks).
+    MarkSettings marks;
 };
 
 struct ImposedBook {

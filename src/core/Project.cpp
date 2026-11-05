@@ -207,6 +207,12 @@ std::string encode_project(const Project& p) {
         {"creep_threshold_pt", p.creep_threshold_pt},
 
         {"basename",           p.basename},
+
+        // s010 3b: the collating marks, per book.
+        {"marks", {{"enabled", p.marks.enabled}, {"waste_pt", p.marks.waste_pt},
+                   {"kettle_pt", p.marks.kettle_pt}, {"clearance_pt", p.marks.clearance_pt},
+                   {"width_pt", p.marks.width_pt}, {"min_step_pt", p.marks.min_step_pt},
+                   {"gray", p.marks.gray}}},
     };
     return j.dump(2);
 }
@@ -309,6 +315,18 @@ bool decode_project(const std::string& text, Project& out, std::string& error) {
 
     p.basename = str(j, "basename");
 
+    // s010 3b: absent in older files -> the shipped defaults (Scott's bench).
+    if (auto mit = j.find("marks"); mit != j.end() && mit->is_object()) {
+        const MarkSettings d;
+        p.marks.enabled      = boolean(*mit, "enabled", d.enabled);
+        p.marks.waste_pt     = num(*mit, "waste_pt", d.waste_pt);
+        p.marks.kettle_pt    = num(*mit, "kettle_pt", d.kettle_pt);
+        p.marks.clearance_pt = num(*mit, "clearance_pt", d.clearance_pt);
+        p.marks.width_pt     = num(*mit, "width_pt", d.width_pt);
+        p.marks.min_step_pt  = num(*mit, "min_step_pt", d.min_step_pt);
+        p.marks.gray         = num(*mit, "gray", d.gray);
+    }
+
     out = p;
     return true;
 }
@@ -357,6 +375,7 @@ ProjectLayout layout_for(const std::string& folder, const Project& p) {
     L.folder         = root.string();
     L.project_file   = (root / kProjectFileName).string();
     L.signatures_dir = (root / kSignaturesFolder).string();
+    L.run_file       = (root / "run.json").string();
     // `source_pdf` is a filename by construction, but a project hand-edited to
     // hold a path must not be able to point the manuscript outside the folder.
     // Taking the filename is not a correction of Scott's data -- it is the

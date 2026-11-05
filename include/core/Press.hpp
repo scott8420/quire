@@ -248,15 +248,12 @@ struct Press {
     bool accepts(const Paper&) const;
 };
 
-// s009, Scott's rule: a centring READING is where the spread landed relative
-// to the paper's centre, side face-up, mm, left and down negative. The offset
-// that cancels it is the opposite move: landed -2 -> 2 mm added on the left,
-// 2 mm off the right, artwork moves RIGHT. One function, pinned by a test,
-// because this sign went the wrong way once on paper.
-DuplexOffset offset_from_landed(double landed_x_mm, double landed_y_mm);
-double       landed_from_offset_mm(double offset_pt);   // the inverse, for display
 
 const std::vector<Press>& press_profiles();
 const Press*              find_press(const std::string& name);  // nullptr if absent
+
+// s010: what would make a press library unsavable, or "" when it is fine.
+// Reported in the editor, never corrected (the same rule as stock_problem).
+std::string press_problem(const std::vector<Press>& library);
 
 }  // namespace quire::core

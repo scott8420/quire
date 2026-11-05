@@ -1,4 +1,9 @@
 #pragma once
+#include "core/Preflight.hpp"
+#include "core/PrintRun.hpp"
+#include <gtkmm/grid.h>
+#include <gtkmm/pagesetup.h>
+#include <gtkmm/printer.h>
 #include <functional>
 #include "widgets/Widgets.hpp"
 
@@ -64,6 +69,7 @@ class PageView;
 class ThumbStrip;
 class ImposedView;
 class StockEditor;
+class PressEditor;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -271,23 +277,8 @@ private:
     widgets::Button     m_check_compare;
     widgets::Label      m_check_result;
     void on_check_compare();                      // category: handler: does the correction hold?
-    // s009: centring per side -- where each side's image LANDED on the
-    // calibration sheet, face-up, in mm (right +, up +). Stored as the
-    // opposite: the offset that moves it back to centre.
-    widgets::SpinButton m_cen_fx, m_cen_fy, m_cen_bx, m_cen_by;
-    // s009 (Scott): EXPECTED against ACTUAL. Centring is read as a distance:
-    // the paper's left edge to the vertical centre line, the top edge to the
-    // horizontal one -- so no sign to get backwards. The corrected sheet has
-    // its own actuals, compared and never recorded.
-    widgets::SpinButton m_chk_fx, m_chk_fy, m_chk_bx, m_chk_by;
     Gtk::Label* m_exp_scale_a = nullptr;
     Gtk::Label* m_exp_scale_b = nullptr;
-    Gtk::Label* m_exp_x[4] = {};   // A front, A back, B front, B back
-    Gtk::Label* m_exp_y[4] = {};
-    widgets::Button     m_cen_record;
-    std::string         m_cen_shown_for;          // the press values the spins were filled from
-    std::string         m_chk_shown_for;          // the stock the check actuals were reset for
-    void on_record_centring();                    // category: handler: the four readings, persisted
     // s009: centring by jogging -- each arrow moves that side's artwork
     // 0.5 mm the way it points, persisted at once; reset zeroes the side.
     Gtk::Label* m_jog_label[2] = {};
@@ -386,7 +377,11 @@ private:
     widgets::DropDown  m_stock_drop;       // seeded stock; the EDITOR is s006
     widgets::DropDown  m_press_drop;       // seeded profiles; ditto
     widgets::Label     m_sheet_label;      // "Signature 3 of 13 -- sheet 2 of 4, front"
-    widgets::Label     m_report_label;     // the honest line: fit, gutter, creep, back turn
+    widgets::Label     m_report_label;     // s010: the preflight TALLY ("1 needs a look ...")
+    // s010: the findings themselves, one row each, worst first (core/Preflight).
+    Gtk::Box                    m_pre_rows{Gtk::Orientation::VERTICAL, 0};
+    std::vector<core::Finding>  m_findings;
+    void fill_preflight_rows();                  // category: helper: one row per finding
     widgets::Button    m_sheet_prev, m_sheet_next;
     widgets::Button    m_sig_prev,   m_sig_next;
     // s007: the calibration sheet. Sits beside the PRESS dropdown, not beside
@@ -415,7 +410,82 @@ private:
     // The About window: a hide-on-close singleton, built lazily on first open.
     std::unique_ptr<AboutWindow>    m_about;
     std::unique_ptr<ShortcutsDialog> m_shortcuts;
-    std::unique_ptr<StockEditor>     m_stock_editor;   // s009: same singleton shape   // shortcut registry's GTK consumer (same lifetime stone)
+    std::unique_ptr<StockEditor>     m_stock_editor;
+    std::unique_ptr<PressEditor>     m_press_editor;   // s010 chunk 4, same shape   // s009: same singleton shape   // shortcut registry's GTK consumer (same lifetime stone)
+
+    // ── s010: the print run (req 8), Shell_print.cpp ─────────────────────────
+    // The run is core::PrintRun, saved to the project's run.json on every
+    // transition. The page picks a range, the system dialog shows ONCE per run
+    // (its printer and settings then go with every signature), and after each
+    // signature the run stops for Scott's Accept or Reprint.
+    core::PrintRun   m_run;
+    std::string      m_run_folder;      // the project m_run was loaded for
+    std::string      m_run_problem;     // a run.json that would not read, said once
+    bool             m_run_stale  = false;
+    int              m_run_active = -1; // the signature whose job is in flight
+    Glib::RefPtr<Gtk::Printer>        m_run_printer;
+    Glib::RefPtr<Gtk::PrintSettings>  m_run_settings;
+    Glib::RefPtr<Gtk::PageSetup>      m_run_setup;
+    Glib::RefPtr<Gtk::PrintJob>       m_run_job;   // held until its callback; see m_print_job
+    static void run_job_done(struct _GtkPrintJob*, void* self, const struct _GError*);
+    // s010 chunk 3: the watch. cupsd is asked every 2 s until the job is final
+    // AND the printer idle -- it holds about one gathering (Scott).
+    sigc::connection m_run_poll;
+    std::string      m_run_title, m_run_queue;
+    int              m_run_cups_job = 0;
+    gint64           m_run_t0 = 0;
+    bool run_poll();                                   // category: helper: one look at cupsd
+    void finish_watch(bool ok, const std::string& note); // category: helper: the job is over
+
+    widgets::SpinButton m_run_from{"page.print_from"};
+    widgets::SpinButton m_run_to{"page.print_to"};
+    widgets::Button     m_run_book{"page.print_whole_book"};
+    widgets::Button     m_run_print{"page.print_run"};
+    widgets::Box        m_run_review{"page.print_review", Gtk::Orientation::VERTICAL, 6};
+    widgets::Label      m_run_review_title{"page.print_review_title"};
+    widgets::Button     m_run_accept{"page.print_accept"};
+    widgets::Button     m_run_reprint{"page.print_reprint"};
+    widgets::Label      m_run_status{"page.print_status"};
+    widgets::Label      m_run_tally{"page.print_tally"};
+    widgets::Button     m_run_stop{"page.print_stop"};
+    widgets::Button     m_run_continue{"page.print_continue"};
+    widgets::Button     m_run_restart{"page.print_new_run"};
+    Gtk::Grid           m_run_rows;
+
+    // s010 3b: collating marks, per book (m_project.marks), Book page.
+    widgets::CheckButton m_marks_on{"page.marks_on"};
+    widgets::SpinButton  m_marks_gray{"page.marks_gray"};
+    widgets::SpinButton  m_marks_waste{"page.marks_waste"};
+    widgets::SpinButton  m_marks_kettle{"page.marks_kettle"};
+    widgets::Label       m_marks_note{"page.marks_note"};
+    bool                 m_marks_syncing = false;
+    void on_marks_changed();             // category: handler: a mark setting moved
+    void sync_marks_ui();                // category: helper: controls + stair note follow the book
+
+    // s010 chunk 4: the press library's editor.
+    widgets::Button m_press_edit{"page.press_edit"};
+    void on_press_edit();                                            // category: handler: open the printer editor
+    void on_press_saved(const std::vector<core::Press>&, int);      // category: handler: editor Save -> disk, dropdown
+    void reload_press_drop(const std::string& keep_name);           // category: helper: repaint from m_presses
+
+    void sync_run();                     // category: helper: the run follows the project and plan
+    void fill_run_ui();                  // category: helper: rows, tally, review panel, sensitivity
+    void save_run_now();                 // category: helper: persist after a transition
+    std::string run_file_for(int i) const;  // category: helper: the signature's exported PDF
+    void on_run_print();                 // category: handler: queue the range, export, dialog once
+    void run_next();                     // category: helper: send the next signature, or stop
+    void on_run_accept();                // category: handler: the eye says good
+    void on_run_reprint();               // category: handler: the eye says again
+    void on_run_stop();                  // category: handler: pause after what is in flight
+    void on_run_continue();              // category: handler: resume; dialog again if needed
+    void on_run_new();                   // category: handler: archive a stale run, start fresh
+    void open_run_dialog();              // category: helper: the preset dialog, for a run
+
+    // s010: the preset, shared by the calibration print and the run. Returns
+    // the duplex Quire asked for, so the caller can report a changed flip.
+    Gtk::PrintDuplex preset_print(const core::Paper&, const core::Press&,
+                                  Glib::RefPtr<Gtk::PrintSettings>& ps,
+                                  Glib::RefPtr<Gtk::PageSetup>& setup);
 };
 
 }  // namespace quire

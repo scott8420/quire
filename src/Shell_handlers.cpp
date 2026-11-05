@@ -587,6 +587,12 @@ void Shell::on_signature_scope() {  // handler: the scope dropdown changed
         // Land on the gathering's first side, so choosing a signature takes you
         // to its sheet 1 front rather than leaving you wherever you were.
         const int sig = scope_signature();
+        // s010 fix (Scott: "the dropdown does not update the view"): the PAGE
+        // moves too. sync_page_ui below makes the sheet follow the page, so
+        // moving only the sheet was undone one call later -- it snapped back
+        // to whatever page the reading view held. Both views land on the
+        // gathering's first page now.
+        m_page = first;
         for (int i = 0; i < m_book.side_count(); ++i) {
             if (m_book.sheets[static_cast<std::size_t>(i)].signature_index == sig - 1) {
                 m_side = i;
@@ -692,6 +698,36 @@ const char* duplex_words(Gtk::PrintDuplex d) {
 }
 }  // namespace
 
+// s010: the preset, shared by the calibration sheet and the signature run --
+// one description of "what Quire tells the dialog", so the two prints cannot
+// drift apart. `ps` comes in as the settings to start from (the last print's)
+// and goes out preset; `setup` is made here.
+Gtk::PrintDuplex Shell::preset_print(const core::Paper& paper, const core::Press& press,
+                                     Glib::RefPtr<Gtk::PrintSettings>& ps,
+                                     Glib::RefPtr<Gtk::PageSetup>& setup) {
+    const auto opts = core::sheet_print_options(press, paper);
+    const Gtk::PrintDuplex want = gtk_duplex(core::option_value(opts, "sides"));
+
+    if (!press.queue.empty()) ps->set_printer(press.queue);
+    ps->set_duplex(want);
+    ps->set_scale(100.0);
+    ps->set_n_copies(1);
+    ps->set_orientation(Gtk::PageOrientation::LANDSCAPE);
+    // Passed straight through to CUPS by GTK's backend (any "cups-" key is):
+    // the driver must not fit the page a second time.
+    ps->set("cups-print-scaling", "none");
+
+    setup = Gtk::PageSetup::create();
+    const std::string std_name = core::standard_paper_name(paper);
+    setup->set_paper_size(std_name.empty()
+        ? Gtk::PaperSize("quire-stock", paper.name, paper.short_edge_pt(),
+                         paper.long_edge_pt(), Gtk::Unit::POINTS)
+        : Gtk::PaperSize(std_name));
+    setup->set_orientation(Gtk::PageOrientation::LANDSCAPE);
+
+    return want;
+}
+
 void Shell::on_cal_print(bool check) {  // handler: the calibration (or check) sheet, via the system print dialog
     const core::Paper* paper = imposition_paper();
     const core::Press* press = imposition_press();
@@ -737,27 +773,10 @@ void Shell::on_cal_print(bool check) {  // handler: the calibration (or check) s
     // What core decided, in GTK's terms. Everything here is visible in the
     // dialog and Scott can change any of it; the report afterwards says if he
     // did, because a changed flip is the one thing that changes the reading.
-    const auto opts = core::sheet_print_options(*press, *paper);
-    const Gtk::PrintDuplex want = gtk_duplex(core::option_value(opts, "sides"));
-
     if (!m_print_settings) m_print_settings = Gtk::PrintSettings::create();
     auto ps = m_print_settings->copy();
-    if (!press->queue.empty()) ps->set_printer(press->queue);
-    ps->set_duplex(want);
-    ps->set_scale(100.0);
-    ps->set_n_copies(1);
-    ps->set_orientation(Gtk::PageOrientation::LANDSCAPE);
-    // Passed straight through to CUPS by GTK's backend (any "cups-" key is):
-    // the driver must not fit the page a second time.
-    ps->set("cups-print-scaling", "none");
-
-    auto setup = Gtk::PageSetup::create();
-    const std::string std_name = core::standard_paper_name(*paper);
-    setup->set_paper_size(std_name.empty()
-        ? Gtk::PaperSize("quire-stock", paper->name, paper->short_edge_pt(),
-                         paper->long_edge_pt(), Gtk::Unit::POINTS)
-        : Gtk::PaperSize(std_name));
-    setup->set_orientation(Gtk::PageOrientation::LANDSCAPE);
+    Glib::RefPtr<Gtk::PageSetup> setup;
+    const Gtk::PrintDuplex want = preset_print(*paper, *press, ps, setup);
 
     m_print_dialog = std::make_unique<Gtk::PrintUnixDialog>(
         *this, check ? "Print check sheet" : "Print calibration sheet");
@@ -876,26 +895,6 @@ void Shell::on_check_compare() {  // handler: the corrected sheet, expected vs a
     m_check_result.set_markup(out);
     if (auto lg = log::get(log::Area::Shell))
         lg->info("check: {}", all ? "all within 0.5 mm" : "some rows off");
-}
-
-void Shell::on_record_centring() {  // handler: the centre-scale readings, persisted
-    // Scott's rule (s009): the reading is where the spread LANDED relative to
-    // the paper's centre, left and down negative. A front at -2 needs 2 mm
-    // added on the left and 2 mm taken off the right -- the artwork moves
-    // RIGHT. So the stored offset is the reading NEGATED. (The first cut
-    // stored the reading itself; Scott's +1.5 then moved both sides the wrong
-    // way, by the full amount.)
-    const auto front = core::offset_from_landed(tenth(m_cen_fx.get_value()),
-                                                tenth(m_cen_fy.get_value()));
-    const auto back  = core::offset_from_landed(tenth(m_cen_bx.get_value()),
-                                                tenth(m_cen_by.get_value()));
-    change_press([&](core::Press& p) {
-        p.front_offset = front;
-        if (p.duplex) p.back_offset = back;
-        p.calibrated_on = calsheet::today_iso();   // measured, today -- not the seed
-    }, "centring recorded");
-    m_cen_shown_for.clear();   // refill the actuals from what was stored
-    sync_navigator_values();
 }
 
 void Shell::on_jog(int side, double dx_mm, double dy_mm, bool reset) {

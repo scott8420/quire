@@ -2,6 +2,8 @@
 
 #include <cups/cups.h>
 
+#include <cstdlib>
+
 namespace quire::spool {
 
 std::vector<Queue> list_queues() {
@@ -45,6 +47,93 @@ int submit(const std::string& queue, const std::string& pdf, const std::string& 
         return 0;
     }
     return job;
+}
+
+namespace {
+JobState from_ipp(ipp_jstate_t s) {
+    switch (s) {
+        case IPP_JSTATE_PENDING:    return JobState::Pending;
+        case IPP_JSTATE_HELD:       return JobState::Held;
+        case IPP_JSTATE_PROCESSING: return JobState::Processing;
+        case IPP_JSTATE_STOPPED:    return JobState::Stopped;
+        case IPP_JSTATE_CANCELED:   return JobState::Canceled;
+        case IPP_JSTATE_ABORTED:    return JobState::Aborted;
+        case IPP_JSTATE_COMPLETED:  return JobState::Completed;
+    }
+    return JobState::Unknown;
+}
+std::vector<std::string> split_commas(const char* v) {
+    std::vector<std::string> out;
+    if (!v) return out;
+    std::string cur;
+    for (const char* p = v; ; ++p) {
+        if (*p == ',' || *p == '\0') {
+            if (!cur.empty()) out.push_back(cur);
+            cur.clear();
+            if (*p == '\0') break;
+        } else if (*p != ' ') {
+            cur += *p;
+        }
+    }
+    return out;
+}
+}  // namespace
+
+const char* job_state_name(JobState s) {
+    switch (s) {
+        case JobState::Pending:    return "waiting in the queue";
+        case JobState::Held:       return "held";
+        case JobState::Processing: return "printing";
+        case JobState::Stopped:    return "stopped";
+        case JobState::Canceled:   return "cancelled";
+        case JobState::Aborted:    return "aborted";
+        case JobState::Completed:  return "completed";
+        case JobState::Unknown:    break;
+    }
+    return "unknown";
+}
+
+bool job_state_final(JobState s) {
+    return s == JobState::Canceled || s == JobState::Aborted || s == JobState::Completed;
+}
+
+PrinterStatus printer_status(const std::string& queue) {
+    PrinterStatus st;
+    if (queue.empty()) return st;
+    cups_dest_t* d = cupsGetNamedDest(CUPS_HTTP_DEFAULT, queue.c_str(), nullptr);
+    if (!d) return st;
+    st.found = true;
+    if (const char* v = cupsGetOption("printer-state", d->num_options, d->options))
+        st.state = std::atoi(v);
+    st.reasons = split_commas(cupsGetOption("printer-state-reasons", d->num_options, d->options));
+    if (const char* m = cupsGetOption("printer-state-message", d->num_options, d->options))
+        st.message = m;
+    cupsFreeDests(1, d);
+    return st;
+}
+
+int find_job(const std::string& queue, const std::string& title, JobState& state) {
+    cups_job_t* jobs = nullptr;
+    const int n = cupsGetJobs2(CUPS_HTTP_DEFAULT, &jobs, queue.c_str(), 0, CUPS_WHICHJOBS_ALL);
+    int best = 0;
+    for (int i = 0; i < n; ++i) {
+        if (jobs[i].title && title == jobs[i].title && jobs[i].id > best) {
+            best  = jobs[i].id;
+            state = from_ipp(jobs[i].state);
+        }
+    }
+    cupsFreeJobs(n, jobs);
+    return best;
+}
+
+JobState job_state(const std::string& queue, int job_id) {
+    cups_job_t* jobs = nullptr;
+    const int n = cupsGetJobs2(CUPS_HTTP_DEFAULT, &jobs, queue.c_str(), 0, CUPS_WHICHJOBS_ALL);
+    JobState s = JobState::Unknown;
+    for (int i = 0; i < n; ++i)
+        if (jobs[i].id == job_id) s = from_ipp(jobs[i].state);
+    cupsFreeJobs(n, jobs);
+    return s;
 }
 
 }  // namespace quire::spool

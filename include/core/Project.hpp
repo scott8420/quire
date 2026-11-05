@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "core/Binding.hpp"
+#include "core/CollatingMarks.hpp"
 #include "core/Creep.hpp"
 #include "core/Paper.hpp"
 #include "core/Press.hpp"
@@ -144,6 +145,7 @@ struct Project {
     // ── How it was imposed -- the rest of impose()'s arguments ───────────────
     bool   apply_creep        = true;
     double creep_threshold_pt = kCreepThresholdPt;
+    MarkSettings marks;               // s010 3b: collating marks (waste, kettle, tone)
 
     // ── What the printed files are called ────────────────────────────────────
     // The stem only -- `bright` becomes `signatures/bright-sig01.pdf`. Where
@@ -226,6 +228,7 @@ struct ProjectLayout {
     std::string project_file;    // folder/project.quire
     std::string manuscript;      // folder/<source_pdf>
     std::string signatures_dir;  // folder/signatures
+    std::string run_file;        // folder/run.json -- the print run (s010, core/PrintRun)
 };
 ProjectLayout layout_for(const std::string& folder, const Project&);
 

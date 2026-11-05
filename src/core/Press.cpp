@@ -130,12 +130,6 @@ int diagonal_true_mm(double sheet_w_pt, double sheet_h_pt) {
     return std::min(fits, kRuleReachMm);   // one placement of the rule
 }
 
-DuplexOffset offset_from_landed(double landed_x_mm, double landed_y_mm) {
-    return DuplexOffset{-mm(landed_x_mm), -mm(landed_y_mm)};
-}
-
-double landed_from_offset_mm(double offset_pt) { return -offset_pt / kPtPerMm; }
-
 bool Press::accepts(const Paper& p) const {
     const double w = p.width_pt, h = p.height_pt;
     const double W = max_width_pt + kFitEpsPt, H = max_height_pt + kFitEpsPt;
@@ -169,6 +163,23 @@ const Press* find_press(const std::string& name) {
     for (const auto& p : press_profiles())
         if (p.name == name) return &p;
     return nullptr;
+}
+
+std::string press_problem(const std::vector<Press>& lib) {
+    if (lib.empty()) return "The library needs at least one printer.";
+    for (std::size_t i = 0; i < lib.size(); ++i) {
+        const Press& p = lib[i];
+        const std::string who = p.name.empty()
+            ? "Printer " + std::to_string(i + 1) : "\u201c" + p.name + "\u201d";
+        if (p.name.empty()) return who + " has no name.";
+        for (std::size_t j = 0; j < i; ++j)
+            if (lib[j].name == p.name)
+                return "Two printers are named " + who + " \u2014 names choose a "
+                       "printer, so each must be different.";
+        if (!(p.max_width_pt > 0.0) || !(p.max_height_pt > 0.0))
+            return who + " needs the largest sheet it takes.";
+    }
+    return {};
 }
 
 }  // namespace quire::core

@@ -19,6 +19,8 @@
 #include "core/PlanSolver.hpp"
 #include "core/Press.hpp"
 #include "core/PrintOptions.hpp"
+#include "core/PrintRun.hpp"
+#include "core/Preflight.hpp"
 #include "core/Profiles.hpp"
 #include "core/Project.hpp"
 #include "core/Recents.hpp"
@@ -2784,6 +2786,10 @@ int main() {
         core::ImposeOptions io;
         io.source_width_pt  = 396.0;
         io.source_height_pt = 612.0;
+        // s010 3b: the s007 gate is "nothing but pages" -- held exactly, with
+        // the collating mark (the one sanctioned exception) OFF here. Its own
+        // tests below pin that it is the ONLY extra ink when it is on.
+        io.marks.enabled = false;
 
         const auto plan32 = core::build_plan({16, 16}, 32);
         const auto book32 = core::impose(plan32, paper, press, io);
@@ -2869,6 +2875,38 @@ int main() {
                   "core computed -- the export cannot drift from the preview "
                   "because it does no arithmetic of its own",
                   all_match, all_match ? "8 sides verified" : first_bad);
+        }
+
+        // s010 3b: with the collating mark ON, the only extra ink is the mark --
+        // one more `cm`, and it is the side's own press matrix, on sheet 1
+        // front of each signature and nowhere else.
+        {
+            core::ImposeOptions withm = io;
+            withm.marks.enabled = true;
+            const auto bookm = core::impose(plan32, paper, press, withm);
+            xp::ExportOptions om = o;
+            om.out_dir = (tmp / "book32m").string();
+            const auto rm = xp::export_signatures(bookm, om);
+            bool exact = rm.ok && rm.files.size() == 2;
+            std::string why;
+            for (std::size_t f = 0; exact && f < rm.files.size(); ++f) {
+                const auto streams = page_streams(rm.files[f].path);
+                for (std::size_t i = 0; i < streams.size(); ++i) {
+                    const auto& sheet = bookm.sheets[f * 8 + i];
+                    const auto ms = matrices_in(streams[i]);
+                    const bool has_fill = streams[i].find(" re f") != std::string::npos;
+                    const std::size_t want = 2 + (sheet.has_mark ? 1 : 0);
+                    if (ms.size() != want || has_fill != sheet.has_mark ||
+                        sheet.has_mark != (i == 0)) {
+                        exact = false;
+                        why = "file " + std::to_string(f) + " side " + std::to_string(i);
+                        break;
+                    }
+                }
+            }
+            check("s010 marks: with marks on, the export adds the mark and nothing else -- "
+                  "on sheet 1 front of each signature, under the press's own matrix",
+                  exact, why);
         }
 
         // ── Nothing is scaled, and nothing else is on the sheet ──────────────
@@ -4090,17 +4128,6 @@ int main() {
         check("s009 centring: every front moves by the front's offset and every "
               "back by the back's -- each side its own, as humidity has it",
               each);
-        // Scott's rule, from paper: a front that LANDED 2 mm left of centre
-        // (entered -2) needs 2 mm added on the left and 2 mm taken off the
-        // right -- the artwork moves RIGHT. The first cut moved it left.
-        const auto fix = core::offset_from_landed(-2.0, 0.0);
-        const auto up  = core::offset_from_landed(0.0, 1.0);
-        check("s009 centring: landed -2 (left) moves the artwork 2 mm RIGHT; "
-              "landed +1 (high) moves it 1 mm down -- Scott's rule, and its inverse",
-              std::fabs(fix.dx_pt - core::mm(2.0)) < 1e-9 && fix.dy_pt == 0.0 &&
-                  std::fabs(up.dy_pt + core::mm(1.0)) < 1e-9 &&
-                  std::fabs(core::landed_from_offset_mm(fix.dx_pt) + 2.0) < 1e-9);
-
         core::Press back;
         check("s009 centring: the front offset round-trips; a file from before "
               "s009 reads as no shift",
@@ -4155,6 +4182,288 @@ int main() {
               core::decode_press(core::encode_press(q), back) &&
                   back.queue == "Brother_HL_L2360D" &&
                   core::decode_press(R"({"name":"Old"})", none) && none.queue.empty());
+    }
+
+
+    // ── s010 chunk 1: the print run as a state machine (req 8) ──────────────
+    {
+        using core::RunStatus;
+        core::SignaturePlan plan;
+        for (int k = 0; k < 13; ++k) plan.signatures.push_back(core::Signature{1 + 16 * k, 16});
+        plan.content_pages = 208;
+
+        core::PrintRun r = core::make_run(plan);
+        check("s010 run: a fresh run has one pending row per signature and matches its plan",
+              r.signature_count() == 13 && r.count(RunStatus::Pending) == 13 &&
+                  core::matches(r, plan));
+
+        const int n = core::queue(r, {0, 1, 2}, false, "t0");
+        check("s010 run: queuing three signatures makes three printable, in the order asked",
+              n == 3 && r.order == std::vector<int>({0, 1, 2}) && core::next_to_print(r) == 0);
+
+        const bool b0 = core::begin(r, 0, 41, "t1");
+        check("s010 run: begin moves pending -> printing, counts the attempt, keeps the job id",
+              b0 && r.entries[0].status == RunStatus::Printing &&
+                  r.entries[0].attempts == 1 && r.entries[0].last_job == 41);
+        check("s010 run: while a signature is printing, nothing else is offered -- the run "
+              "stops and asks after every gathering",
+              core::next_to_print(r) == -1 && core::waiting_on(r) == 0);
+
+        const bool skip = core::accept(r, 0, "t2");
+        check("s010 run: printing -> accepted is REFUSED; only the eye accepts, and only "
+              "after the print system has finished",
+              !skip && r.entries[0].status == RunStatus::Printing);
+
+        const bool f0 = core::finished(r, 0, true, "", "t3");
+        check("s010 run: a finished job is awaiting review, and still holds the run",
+              f0 && r.entries[0].status == RunStatus::AwaitingReview &&
+                  core::next_to_print(r) == -1);
+
+        const bool a0 = core::accept(r, 0, "t4");
+        check("s010 run: accept releases the next signature in the order",
+              a0 && r.entries[0].status == RunStatus::Accepted && core::next_to_print(r) == 1);
+
+        core::begin(r, 1, 42, "t5");
+        core::finished(r, 1, true, "", "t6");
+        const bool rp = core::reprint(r, 1, "streaky", "t7");
+        check("s010 run: a gathering judged bad goes back as reprint and is next again",
+              rp && r.entries[1].status == RunStatus::Reprint && core::next_to_print(r) == 1);
+        core::begin(r, 1, 43, "t8");
+        check("s010 run: a reprint counts its second attempt",
+              r.entries[1].attempts == 2 && r.entries[1].last_job == 43);
+
+        const bool f1 = core::finished(r, 1, false, "media-jam", "t9");
+        check("s010 run: a job the print system failed is failed, with its reason",
+              f1 && r.entries[1].status == RunStatus::Failed && r.entries[1].note == "media-jam");
+        check("s010 run: a failed signature does not hold the run -- the next is offered",
+              core::next_to_print(r) == 2);
+
+        core::pause(r, "jam");
+        check("s010 run: a paused run offers nothing", core::next_to_print(r) == -1);
+        core::resume(r);
+
+        // Resuming the book: accepted stays accepted unless named.
+        core::PrintRun book = r;
+        const int nb = core::queue(book, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, false, "t10");
+        check("s010 run: queuing the book skips what was accepted and re-queues what failed",
+              nb == 12 && book.entries[0].status == RunStatus::Accepted &&
+                  book.entries[1].status == RunStatus::Reprint && core::next_to_print(book) == 1);
+        core::PrintRun named = r;
+        const int nn = core::queue(named, {0}, true, "t10");
+        check("s010 run: naming an accepted signature by itself means reprint it",
+              nn == 1 && named.entries[0].status == RunStatus::Reprint &&
+                  core::next_to_print(named) == 0);
+
+        // Power cut mid-job.
+        core::PrintRun cut = r;
+        core::begin(cut, 2, 44, "t11");
+        const int rec = core::recover(cut, "t12");
+        check("s010 run: a run reopened with a signature still printing recovers it as "
+              "AWAITING REVIEW, not failed -- the sheets may be in the tray",
+              rec == 1 && cut.entries[2].status == RunStatus::AwaitingReview &&
+                  !cut.entries[2].note.empty());
+
+        // Round trip.
+        core::PrintRun back;
+        std::string err;
+        const bool ok = core::decode_run(core::encode_run(cut), back, err);
+        check("s010 run: run.json round-trips status, attempts, jobs, order and history",
+              ok && back.signature_count() == 13 && back.order == cut.order &&
+                  back.entries[1].status == RunStatus::Failed &&
+                  back.entries[1].attempts == 2 && back.entries[2].last_job == 44 &&
+                  back.history.size() == cut.history.size() && core::matches(back, plan),
+              err);
+        check("s010 run: the history is the reprint record -- every transition logged, a refused one not",
+              cut.history.size() == 10, std::to_string(cut.history.size()));
+
+        core::PrintRun junk;
+        std::string jerr;
+        const std::string bad =
+            R"({"format":1,"plan_pages":[16],"entries":[{"status":"done"}],"order":[]})";
+        check("s010 run: an unknown status fails LOUDLY rather than reading as pending or accepted",
+              !core::decode_run(bad, junk, jerr) && jerr.find("done") != std::string::npos, jerr);
+
+        core::SignaturePlan other = plan;
+        other.signatures.back().pages = 12;
+        check("s010 run: a run made against a different plan reads as stale",
+              !core::matches(r, other));
+
+        check("s010 run: the summary counts only the states present, finished first",
+              r.summary() == "1 accepted, 1 failed, 11 pending", r.summary());
+
+        const std::string dir = (std::filesystem::temp_directory_path() / "quire_s010_run").string();
+        std::filesystem::create_directories(dir);
+        const std::string path = dir + "/run.json";
+        std::filesystem::remove(path);
+        core::PrintRun disk;
+        bool found = true;
+        std::string lerr;
+        const bool miss = core::load_run(path, disk, found, lerr);
+        std::string serr;
+        const bool saved = core::save_run(path, cut, serr);
+        core::PrintRun again;
+        bool found2 = false;
+        const bool loaded = core::load_run(path, again, found2, lerr);
+        check("s010 run: a missing run.json is not an error; one saved reads back whole",
+              miss && !found && saved && loaded && found2 &&
+                  again.entries[2].status == RunStatus::AwaitingReview &&
+                  !std::filesystem::exists(path + ".tmp"),
+              serr + lerr);
+    }
+
+
+    // ── s010: preflight as findings, worst first, the cause named right ─────
+    {
+        auto letter = core::find_paper("Church Paper Ivory 24/60, short grain");
+        core::SignaturePlan plan;
+        for (int k = 0; k < 14; ++k) plan.signatures.push_back(core::Signature{1 + 16 * k, 16});
+        plan.content_pages = 224;
+        core::ImposeOptions opts;
+        opts.source_width_pt = 396.0; opts.source_height_pt = 612.0;
+        core::Press scott;
+        scott.name = "Text press"; scott.duplex = true;
+        scott.front_offset = {core::mm(3.3), core::mm(1.0)};
+        scott.back_offset  = {core::mm(2.6), core::mm(-0.6)};
+        scott.back_turn    = core::DuplexBack::Unknown;
+        if (letter) {
+            core::ImposedBook book = core::impose(plan, *letter, scott, opts);
+            core::PreflightInput in;
+            in.book = &book; in.paper = letter; in.press = &scott;
+            const auto fs = core::preflight(in);
+            const core::Finding* fold = nullptr;
+            for (const auto& f : fs) if (f.title == "Fold") fold = &f;
+            check("s010 preflight: on Scott's press the crossed fold is blamed on the FRONT "
+                  "centring (3.3 mm), not the back -- the s009 page named the wrong side",
+                  fold && fold->level == core::FindingLevel::Look &&
+                      fold->verdict.find("3.3 mm") != std::string::npos &&
+                      fold->detail.find("the front prints 3.3 mm right") != std::string::npos,
+                  fold ? fold->verdict + " | " + fold->detail : "no fold finding");
+            check("s010 preflight: findings come worst first -- a Look before any never-measured, "
+                  "never-measured before fine",
+                  !fs.empty() && fs.front().level == core::FindingLevel::Look &&
+                      std::is_sorted(fs.begin(), fs.end(), [](const auto& a, const auto& b) {
+                          return static_cast<int>(a.level) < static_cast<int>(b.level); }));
+            check("s010 preflight: an unrecorded back turn is NEVER MEASURED, not fine",
+                  std::any_of(fs.begin(), fs.end(), [](const auto& f) {
+                      return f.title == "Back side" && f.level == core::FindingLevel::Unmeasured; }));
+            check("s010 preflight: the tally counts each level present",
+                  core::preflight_tally(fs).find("1 needs a look") == 0,
+                  core::preflight_tally(fs));
+        } else {
+            check("s010 preflight: the Church Paper stock is in the seed table", false);
+        }
+    }
+
+
+    // ── s010 chunk 3: what the printer says ─────────────────────────────────
+    {
+        const auto jam = core::classify_printer({"media-jam"}, 4);
+        const auto low = core::classify_printer({"toner-low-report", "offline-report"}, 3);
+        const auto empty = core::classify_printer({"media-empty-error"}, 3);
+        const auto stopped = core::classify_printer({"none"}, 5);
+        const auto quiet = core::classify_printer({"none"}, 3);
+        check("s010 printer: a jam blocks the run, in plain words",
+              jam.blocking && jam.words == "paper jam", jam.words);
+        check("s010 printer: toner low and an asleep wifi printer are SAID, not blocking",
+              !low.blocking && low.words.find("toner low") != std::string::npos, low.words);
+        check("s010 printer: an -error suffix blocks", empty.blocking && empty.words == "out of paper",
+              empty.words);
+        check("s010 printer: a stopped queue blocks even with no reason given",
+              stopped.blocking);
+        check("s010 printer: an idle printer with no reasons is quiet",
+              !quiet.blocking && quiet.words.empty());
+    }
+
+
+    // ── s010 3b: collating marks ────────────────────────────────────────────
+    {
+        core::MarkSettings ms;   // Scott's bench defaults
+        const auto L14 = core::mark_layout(14, 612.0, ms);
+        check("s010 marks: 8.5\" page, 1/8\" waste, 1/2\" kettle, 1/8\" clearance -> 7.0\" "
+              "of stair; 14 signatures step 1/2\"",
+              L14.fits && std::fabs(L14.usable_pt - 504.0) < 1e-9 &&
+                  std::fabs(L14.step_pt - 36.0) < 1e-9 && L14.cycles == 1,
+              std::to_string(L14.step_pt));
+        const auto L40 = core::mark_layout(40, 612.0, ms);
+        check("s010 marks: 40 signatures cannot keep a 1/4\" step in 7\" -- the stair "
+              "starts over, spread evenly: 2 cycles of 20",
+              L40.cycles == 2 && L40.per_cycle == 20 && std::fabs(L40.step_pt - 25.2) < 1e-9,
+              std::to_string(L40.cycles) + "x" + std::to_string(L40.per_cycle));
+
+        bool ok0 = false, ok20 = false, ok13 = false;
+        const auto m0  = core::build_mark(0, 40, 396.0, 612.0, 612.0, ms, ok0);
+        const auto m20 = core::build_mark(20, 40, 396.0, 612.0, 612.0, ms, ok20);
+        const auto m13 = core::build_mark(13, 14, 396.0, 612.0, 612.0, ms, ok13);
+        check("s010 marks: signature 21 of 40 sits where signature 1 does",
+              ok0 && ok20 && std::fabs(m0.y_pt - m20.y_pt) < 1e-9);
+        check("s010 marks: the first mark starts 3/4\" below the page head (waste + kettle + "
+              "clearance) and the last ends 3/4\" above the tail -- never under a kettle stitch",
+              std::fabs((m0.y_pt + m0.h_pt) - (612.0 - 54.0)) < 1e-9 && ok13 &&
+                  std::fabs(m13.y_pt - 54.0) < 1e-9,
+              std::to_string(m13.y_pt));
+        check("s010 marks: 3/32\" across, centred on the fold",
+              std::fabs(m0.w_pt - 6.75) < 1e-9 && std::fabs(m0.x_pt + m0.w_pt / 2 - 396.0) < 1e-9);
+        // "14" = 1 (2 segments) + 4 (4 segments), stacked: the 1 above the 4.
+        double top1 = -1e9, top4 = 1e9;
+        for (size_t i = 0; i < m13.strokes.size(); ++i) {
+            const double y = m13.strokes[i][0].second;
+            if (i < 2) top1 = std::max(top1, y); else top4 = std::min(top4, y);
+        }
+        check("s010 marks: the number is reversed out in strokes, digits STACKED, tens on top",
+              m13.number == 14 && m13.strokes.size() == 6 && top1 > top4);
+
+        // On a real imposition: only sheet 1 front of each signature carries one,
+        // and it follows the image's fold when the front is centred off.
+        auto letter = core::find_paper("Church Paper Ivory 24/60, short grain");
+        if (letter) {
+            core::SignaturePlan plan;
+            for (int k = 0; k < 14; ++k) plan.signatures.push_back(core::Signature{1 + 16 * k, 16});
+            plan.content_pages = 224;
+            core::Press pr; pr.duplex = true; pr.front_offset = {core::mm(3.3), 0.0};
+            core::ImposeOptions o; o.source_width_pt = 396.0; o.source_height_pt = 612.0;
+            const auto book = core::impose(plan, *letter, pr, o);
+            int marked = 0; bool only_outer_fronts = true; bool on_image_fold = true;
+            for (const auto& sh : book.sheets) {
+                if (!sh.has_mark) continue;
+                ++marked;
+                if (sh.sheet_index != 0 || sh.side != core::SheetSide::Front) only_outer_fronts = false;
+                if (std::fabs(sh.mark.x_pt + sh.mark.w_pt / 2 - (396.0 + core::mm(3.3))) > 1e-6)
+                    on_image_fold = false;
+            }
+            check("s010 marks: one mark per signature, on sheet 1 front only -- inner sheets clean",
+                  marked == 14 && only_outer_fronts, std::to_string(marked));
+            check("s010 marks: the mark moves with the front's centring, so it stays on the fold "
+                  "the paper actually folds on", on_image_fold);
+            core::ImposeOptions off = o; off.marks.enabled = false;
+            const auto bare = core::impose(plan, *letter, pr, off);
+            check("s010 marks: off means off", std::none_of(bare.sheets.begin(), bare.sheets.end(),
+                                                            [](const auto& s) { return s.has_mark; }));
+        }
+
+        core::Project pj; pj.marks.gray = 0.4; pj.marks.enabled = false;
+        core::Project back; std::string err;
+        // decode needs a full record; round-trip through encode of a minimal valid project
+        const bool rt = core::decode_project(core::encode_project(pj), back, err);
+        check("s010 marks: the per-book mark settings round-trip in project.quire",
+              rt && back.marks.gray == 0.4 && !back.marks.enabled, err);
+    }
+
+
+    // ── s010 chunk 4: the press library's guard ─────────────────────────────
+    {
+        core::Press a; a.name = "Text press"; a.max_width_pt = 612; a.max_height_pt = 1008;
+        core::Press b = a;
+        core::Press c = a; c.name = "Cover press"; c.max_width_pt = 0;
+        core::Press d = a; d.name = "";
+        check("s010 presses: a sound library has no problem",
+              core::press_problem({a}).empty());
+        check("s010 presses: two printers with one name are refused -- names choose a printer",
+              core::press_problem({a, b}).find("Two printers") != std::string::npos);
+        check("s010 presses: a printer with no sheet size is refused, by name",
+              core::press_problem({a, c}).find("Cover press") != std::string::npos);
+        check("s010 presses: an unnamed printer is refused",
+              core::press_problem({d}).find("no name") != std::string::npos);
+        check("s010 presses: an empty library is refused", !core::press_problem({}).empty());
     }
 
     std::cout << "-----------------------------------------------\n";
