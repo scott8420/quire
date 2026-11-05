@@ -39,6 +39,12 @@ struct PrintOption {
 // that cannot duplex; otherwise flip on the edge PARALLEL TO THE FOLD.
 std::string duplex_sides(const Press&, const Paper&);
 
+// s012: the same facts, in words, for the Print and Calibrate pages -- the
+// flip, the fold, the page it makes. Read-only: nothing here is a setting.
+//   "Duplex: short-edge flip · fold along the 8.5" side · pages 5.5 × 8.5"
+// A press that cannot duplex says "One-sided" in place of the flip.
+std::string duplex_summary(const Press&, const Paper&);
+
 // The whole option list for a job of landscape imposed sheets on `paper`:
 // sides, landscape orientation, the media size, and every no-scaling switch
 // the CUPS filters honour.

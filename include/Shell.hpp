@@ -245,6 +245,9 @@ private:
     widgets::Label          m_sum_book, m_sum_paper, m_sum_cal, m_sum_pre, m_sum_print;
     widgets::Label          m_press_detail;     // the chosen press, in words (Paper page)
     widgets::Label          m_cal_scale_label;  // the recorded scale, in words (Calibrate page)
+    // s012: flip, fold and page size, read-only, on the two pages that print
+    widgets::Label          m_cal_duplex{"page.cal_duplex"};
+    widgets::Label          m_print_duplex{"page.print_duplex"};
     Gtk::Box*               m_mode_box = nullptr;   // the header toggle; spreads only
 
     // ── s009 chunk 3c: the Calibrate page's working half ────────────────────

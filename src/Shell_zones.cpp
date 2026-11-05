@@ -654,6 +654,8 @@ void Shell::build_section_pages() {  // zone: one viewer page per section
 
         // ── A. The uncorrected sheet: measures the printer ──────────────────
         p->append(*sub("A  Uncorrected sheet — measures the printer"));
+        prose(m_cal_duplex);
+        p->append(m_cal_duplex);
         auto* prow = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         m_cal_print.set_label("Print calibration sheet…");
         m_cal_print.add_css_class("suggested-action");
@@ -784,6 +786,9 @@ void Shell::build_section_pages() {  // zone: one viewer page per section
         auto* p = section_page(m_stack, "sec.print", 6, "Print",
             "Pick the signatures. Quire sends each as its own job, preset like the "
             "calibration sheet, and stops after each one for you to check.");
+
+        prose(m_print_duplex);
+        p->append(m_print_duplex);
 
         auto* pick = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         pick->append(*Gtk::make_managed<Gtk::Label>("Signatures"));

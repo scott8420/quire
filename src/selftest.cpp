@@ -4273,6 +4273,16 @@ int main() {
         check("s009 print: a press that cannot duplex is sent one-sided",
               core::option_value(core::sheet_print_options(simplex, letter), "sides") ==
                   "one-sided");
+        // s012: the flip, the fold and the page, said where Scott can see them.
+        check("s012 print: Letter on a duplex press reads short-edge flip, fold "
+              "along the 8.5\" side, pages 5.5 x 8.5",
+              core::duplex_summary(duplex, letter) ==
+                  "Duplex: short-edge flip \u00b7 fold along the 8.5\" side \u00b7 "
+                  "pages 5.5 \u00d7 8.5",
+              core::duplex_summary(duplex, letter));
+        check("s012 print: the summary names one-sided when the press cannot duplex",
+              core::duplex_summary(simplex, letter).rfind("One-sided \u00b7", 0) == 0,
+              core::duplex_summary(simplex, letter));
         core::Paper odd = letter; odd.width_pt = core::inches(12); odd.height_pt = core::inches(18);
         check("s009 print: a size with no standard name goes as a CUPS custom size",
               core::option_value(core::sheet_print_options(duplex, odd), "media") ==

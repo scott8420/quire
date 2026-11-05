@@ -1,5 +1,6 @@
 #include <glibmm/main.h>
 #include "Shell.hpp"
+#include "core/PrintOptions.hpp"
 #include "core/Preflight.hpp"
 #include <gtkmm/separator.h>
 #include "PageView.hpp"
@@ -446,6 +447,14 @@ void Shell::sync_navigator_values() {  // helper: the navigator's values
         m_sum_cal.set_markup(small("Back side: " + esc(turn) + "\nScale: " + esc(scale) +
                                    "\nCentring: " + esc(centring)));
 
+        // s012: the flip the dialog is preset to, said before printing.
+        {
+            const std::string d = press && paper
+                ? "<b>" + esc(core::duplex_summary(*press, *paper)) + "</b>"
+                : std::string("<i>Choose a printer and a stock first.</i>");
+            m_cal_duplex.set_markup(d);
+            m_print_duplex.set_markup(d);
+        }
         if (press) {
             m_press_detail.set_markup(
                 std::string(press->duplex ? "Duplex" : "Single-sided") + dot +
