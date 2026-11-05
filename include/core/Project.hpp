@@ -145,7 +145,16 @@ struct Project {
     // ── How it was imposed -- the rest of impose()'s arguments ───────────────
     bool   apply_creep        = true;
     double creep_threshold_pt = kCreepThresholdPt;
-    MarkSettings marks;               // s010 3b: collating marks (waste, kettle, tone)
+    MarkSettings marks;               // s010 3b: collating marks (kettle, tone)
+
+    // ── s011: the trim ───────────────────────────────────────────────────────
+    // The waste on every edge of every leaf: blade at head, tail and fore-edge,
+    // thread at the spine -- or a deckle edge left as it is. NOTHING PRINTS
+    // THERE (Scott, BENCH 2026-11-04). This is the book's one waste. It lived in
+    // `marks` at s010, because the marks were its first reader; the marks are
+    // now HANDED it at impose time (MarkSettings::waste_pt), and older files
+    // that carry only `marks.waste_pt` are read into here.
+    double waste_pt = 9.0;            // 1/8" (Scott)
 
     // ── What the printed files are called ────────────────────────────────────
     // The stem only -- `bright` becomes `signatures/bright-sig01.pdf`. Where

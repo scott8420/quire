@@ -47,6 +47,11 @@ void ImposedView::set_book(const core::ImposedBook* book) {
     queue_draw();
 }
 
+void ImposedView::set_trim(double waste_pt) {
+    m_waste_pt = waste_pt;
+    queue_draw();
+}
+
 void ImposedView::set_side(int side_index) {
     const int last = (m_book && !m_book->empty()) ? m_book->side_count() - 1 : 0;
     const int clamped = std::clamp(side_index, 0, std::max(0, last));
@@ -197,6 +202,32 @@ void ImposedView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr,
     cr->rectangle(hair / 2.0, hair / 2.0,
                   sh.width_pt - hair, sh.height_pt - hair);
     cr->stroke();
+
+    // s011: the trim. Screen furniture, NOT ink: the exporter never sees it
+    // (nothing prints in the waste, and a printed trim line spends the binder's
+    // slop). The waste is veiled, the trimmed page outlined, so ink that runs
+    // into the waste shows as ink under the veil.
+    if (m_waste_pt > 0.0) {
+        core::TrimRect l, r;
+        bool ok = false;
+        core::trim_rects(sh, m_waste_pt, l, r, ok);
+        if (ok) {
+            cr->save();
+            cr->set_fill_rule(Cairo::Context::FillRule::EVEN_ODD);
+            cr->rectangle(0.0, 0.0, sh.width_pt, sh.height_pt);
+            cr->rectangle(l.x_pt, l.y_pt, l.w_pt, l.h_pt);
+            cr->rectangle(r.x_pt, r.y_pt, r.w_pt, r.h_pt);
+            cr->set_source_rgba(0.25, 0.40, 0.65, 0.10);
+            cr->fill();
+            cr->set_source_rgba(0.25, 0.40, 0.65, 0.80);
+            cr->set_line_width(hair);
+            cr->set_dash(std::vector<double>{3.0, 3.0}, 0.0);
+            cr->rectangle(l.x_pt, l.y_pt, l.w_pt, l.h_pt);
+            cr->rectangle(r.x_pt, r.y_pt, r.w_pt, r.h_pt);
+            cr->stroke();
+            cr->restore();
+        }
+    }
 
     // The fold. Drawn LAST so it sits over the page boxes: when creep crosses
     // it on an exactly-filling sheet, the box outline crossing this line is the

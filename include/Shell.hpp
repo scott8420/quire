@@ -19,6 +19,8 @@
 #include "core/Binding.hpp"
 #include "core/Imposition.hpp"
 #include "core/Paper.hpp"
+#include "core/PlanSolver.hpp"
+#include "core/TargetAdvisor.hpp"
 #include "core/Project.hpp"
 #include "core/Signature.hpp"
 
@@ -341,10 +343,29 @@ private:
     widgets::Box       m_plan_page;        // vertical
     widgets::SpinButton m_extent_spin;     // the extent being asked about
     widgets::DropDown  m_binding_drop;
-    widgets::Label     m_targets_label;    // the advice, rendered
+    widgets::Label     m_targets_label;    // the verdict + the table's caption
+    Gtk::Grid          m_targets_grid;     // s011: the targets, one row each, headed columns
+    widgets::Label     m_targets_tail{"plan.targets_tail"};  // nearest uniform, under the grid
+    void fill_targets_grid(const std::vector<core::PageTarget>&);  // category: helper: the table
     bool m_extent_follows_pdf = true;      // false once Scott types his own number
     bool m_syncing = false;                // guards programmatic widget writes from
                                            // reading as user intent
+
+    // ── s011: the plan picker ───────────────────────────────────────────────
+    // The solver's shortlist and the short-gathering placement, on the Book
+    // page. The choice is not stored beside the plan: it is READ BACK out of
+    // the project's explicit plan (core::choice_of) and resolved against the
+    // open manuscript (core::resolve_plan) -- one fact, not two.
+    widgets::DropDown m_plan_drop{"page.plan_drop"};
+    widgets::DropDown m_place_drop{"page.place_drop"};
+    widgets::Label    m_plan_note{"page.plan_note"};
+    core::PlanChoice  m_plan_choice;
+    bool              m_plan_honoured = true;      // false: the recorded sizes no longer fit
+    std::vector<core::PlanCandidate>      m_plan_rows;   // m_plan_drop, row for row
+    std::vector<core::ShortSigPlacement>  m_place_rows;  // m_place_drop, row for row
+    void on_plan_chosen();               // category: handler: a shortlist row picked
+    void on_place_chosen();              // category: handler: a placement picked
+    void sync_plan_picker();             // category: helper: rows + note follow m_plan
 
     // ── s005: the imposed sheets (req 3, the other half of s004) ────────────
     // The Shell owns the imposed book for the same reason it owns the page
@@ -455,12 +476,19 @@ private:
     // s010 3b: collating marks, per book (m_project.marks), Book page.
     widgets::CheckButton m_marks_on{"page.marks_on"};
     widgets::SpinButton  m_marks_gray{"page.marks_gray"};
-    widgets::SpinButton  m_marks_waste{"page.marks_waste"};
     widgets::SpinButton  m_marks_kettle{"page.marks_kettle"};
     widgets::Label       m_marks_note{"page.marks_note"};
     bool                 m_marks_syncing = false;
     void on_marks_changed();             // category: handler: a mark setting moved
     void sync_marks_ui();                // category: helper: controls + stair note follow the book
+    core::MarkSettings live_marks() const;  // category: helper: the book's marks, handed its trim
+
+    // s011: the trim, per book (m_project.waste_pt), Book page.
+    widgets::SpinButton  m_trim_waste{"page.trim_waste"};
+    widgets::Label       m_trim_note{"page.trim_note"};
+    bool                 m_trim_syncing = false;
+    void on_trim_changed();              // category: handler: the waste moved
+    void sync_trim_ui();                 // category: helper: the waste + the trimmed size
 
     // s010 chunk 4: the press library's editor.
     widgets::Button m_press_edit{"page.press_edit"};

@@ -296,4 +296,15 @@ ImposedBook impose(const SignaturePlan& plan, const Paper& paper,
     return book;
 }
 
+void trim_rects(const ImposedSheet& sh, double waste_pt,
+                TrimRect& left, TrimRect& right, bool& ok) {
+    const double w  = std::max(0.0, waste_pt);
+    const double lw = sh.fold_x_pt - 2.0 * w;
+    const double rw = (sh.width_pt - sh.fold_x_pt) - 2.0 * w;
+    const double h  = sh.height_pt - 2.0 * w;
+    ok = lw > 0.0 && rw > 0.0 && h > 0.0;
+    left  = TrimRect{w, w, std::max(0.0, lw), std::max(0.0, h)};
+    right = TrimRect{sh.fold_x_pt + w, w, std::max(0.0, rw), std::max(0.0, h)};
+}
+
 }  // namespace quire::core

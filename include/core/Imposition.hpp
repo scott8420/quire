@@ -266,4 +266,16 @@ bool fold_pages(int signature_pages, int sheet_index, SheetSide,
 ImposedBook impose(const SignaturePlan&, const Paper&, const Press&,
                    const ImposeOptions&);
 
+// ── s011: the trim ───────────────────────────────────────────────────────────
+// Where the finished page falls on a sheet: each leaf (sheet edge to fold) inset
+// by the waste on all four sides -- blade at head, tail and fore-edge, thread at
+// the spine. PAPER SPACE, because the blade cuts paper, not the printed image;
+// a centring offset moves the ink against this box and the view should show it.
+// SCREEN ONLY. The exporter never draws it: a printed trim line spends the slop
+// the binder keeps adjustable (CANON), and nothing prints in the waste at all,
+// trimmed or deckle (BENCH, 2026-11-04). `ok` false when the waste eats the leaf.
+struct TrimRect { double x_pt = 0, y_pt = 0, w_pt = 0, h_pt = 0; };
+void trim_rects(const ImposedSheet&, double waste_pt,
+                TrimRect& left, TrimRect& right, bool& ok);
+
 }  // namespace quire::core

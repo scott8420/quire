@@ -1,3 +1,4 @@
+#include <glibmm/main.h>
 #include "Shell.hpp"
 #include "core/Preflight.hpp"
 #include <gtkmm/separator.h>
@@ -174,6 +175,10 @@ void Shell::open_pdf(const std::string& path, bool remember) {  // helper: load 
     }
 
     m_page = 1;
+    // s011: a bare manuscript starts from the solver's first choice. Sizes
+    // picked for another book mean nothing here; the placement is a habit of
+    // the binder's, so it stays. A project sets its own choice before calling.
+    if (m_project_folder.empty()) m_plan_choice.sizes.clear();
     if (m_page_view)   m_page_view->set_document(&m_pdf);
     if (m_thumb_strip) m_thumb_strip->set_document(&m_pdf);
 
@@ -190,6 +195,7 @@ void Shell::open_pdf(const std::string& path, bool remember) {  // helper: load 
     }
     refresh_targets();
     rebuild_imposition();
+    sync_page_ui();   // s011: the document line names the plan rebuild just resolved
 }
 
 void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
@@ -214,10 +220,22 @@ void Shell::sync_page_ui() {  // helper: label, nav sensitivity, strip highlight
     std::string head = "<b>" + Glib::Markup::escape_text(m_pdf.filename()) +
                        "</b>  \u2014  " + std::to_string(n) +
                        (n == 1 ? " page" : " pages");
-    core::ExtentReport r;
-    if (core::assess_extent(n, plan_binding(), r))
-        head += "  \u00b7  " + Glib::Markup::escape_text(r.plan.summary()) +
-                ", " + Glib::Markup::escape_text(core::extent_fit_name(r.fit));
+    // s011: the plan named is the one being imposed -- the binder's choice --
+    // so the verdict is that plan's, not the advisor's top pick.
+    if (!m_plan.empty() && m_plan.content_pages == n) {
+        std::vector<int> sz;
+        for (const auto& g : m_plan.signatures) sz.push_back(g.pages);
+        const core::ExtentFit fit = m_plan.padding() > 0      ? core::ExtentFit::NeedsPadding
+                                  : core::has_short_block(sz) ? core::ExtentFit::ShortSignature
+                                                              : core::ExtentFit::Complete;
+        head += "  \u00b7  " + Glib::Markup::escape_text(m_plan.summary()) +
+                ", " + Glib::Markup::escape_text(core::extent_fit_name(fit));
+    } else {
+        core::ExtentReport r;
+        if (core::assess_extent(n, plan_binding(), r))
+            head += "  \u00b7  " + Glib::Markup::escape_text(r.plan.summary()) +
+                    ", " + Glib::Markup::escape_text(core::extent_fit_name(r.fit));
+    }
     m_doc_label.set_markup(head);
     // BOTH NUMBERINGS, ALWAYS. A page has two numbers -- where it sits in the
     // book and where it sits in its gathering -- and they disagree wildly. Show
@@ -552,6 +570,8 @@ void Shell::refresh_targets() {  // helper: re-run the advisor and repaint it
     const core::BindingMethod method = plan_binding();
 
     if (extent <= 0) {
+        fill_targets_grid({});
+        m_targets_tail.set_text("");
         m_targets_label.set_markup(
             "<i>Open a PDF, or type an extent, to see which page counts land "
             "on a signature boundary.</i>");
@@ -581,6 +601,8 @@ void Shell::refresh_targets() {  // helper: re-run the advisor and repaint it
         core::advise_targets(extent, method);
 
     if (targets.empty()) {
+        fill_targets_grid({});
+        m_targets_tail.set_text("");
         m_targets_label.set_markup(
             verdict + "Nothing within a signature of here gathers cleanly under " +
             Glib::Markup::escape_text(core::binding_name(method)) + " binding.");
@@ -588,45 +610,67 @@ void Shell::refresh_targets() {  // helper: re-run the advisor and repaint it
     }
 
     std::string out = verdict;
-    if (report.exact())
-        out += "Other extents that also gather exactly:\n";
-    else
-        out += "Extents that would gather exactly, and what each would cost:\n";
-    for (const core::PageTarget& t : targets) {
-        // The row Scott reads: extent, plan, distance. The uniform ones are
-        // marked and not promoted -- a +1 mixed target still sorts above a +13
-        // uniform one, because how much retracking an afternoon is worth is his
-        // call and not the app's (core/TargetAdvisor.hpp).
-        out += "<tt>";
-        if (t.is_current())    out += "  \u2022 ";
-        else if (t.delta > 0)  out += "  +" + std::to_string(t.delta) + " ";
-        else                   out += "  " + std::to_string(t.delta) + " ";
-        out += "</tt>";
-
-        out += "<b>" + std::to_string(t.pages) + "</b>  ";
-        out += Glib::Markup::escape_text(t.plan.summary());
-        if (t.uniform) out += "  <i>(uniform)</i>";
-        if (t.is_current()) out += "  \u2014 you are here";
-        out += "\n";
-    }
+    out += report.exact() ? "Other extents that also gather exactly:"
+                          : "Extents that would gather exactly, and what each would cost:";
+    m_targets_label.set_markup(out);
+    fill_targets_grid(targets);
 
     core::PageTarget uniform;
     if (core::nearest_uniform_target(extent, method, uniform) &&
         !uniform.is_current()) {
-        out += "\nNearest uniform gathering: <b>" +
+        m_targets_tail.set_markup("Nearest uniform gathering: <b>" +
                std::to_string(uniform.pages) + "</b> (" +
                Glib::Markup::escape_text(uniform.plan.summary()) + "), " +
                std::to_string(std::abs(uniform.delta)) +
                (std::abs(uniform.delta) == 1 ? " page " : " pages ") +
-               (uniform.delta > 0 ? "longer." : "shorter.");
+               (uniform.delta > 0 ? "longer." : "shorter."));
+    } else {
+        m_targets_tail.set_text("");
     }
-
-    m_targets_label.set_markup(out);
 
     if (auto lg = log::get(log::Area::Plan))
         lg->info("advisor: {}pp {} -> {} target(s), nearest {}", extent,
                  core::binding_name(method), targets.size(),
                  targets.front().describe());
+}
+
+void Shell::fill_targets_grid(const std::vector<core::PageTarget>& targets) {
+    // helper: the table
+    // The row Scott reads: change, extent, plan. The uniform ones are marked
+    // and not promoted -- a +4 mixed target still sorts above a +16 uniform
+    // one, because how much retracking an afternoon is worth is his call and
+    // not the app's (core/TargetAdvisor.hpp). Same order as before; only the
+    // shape changed (s011, Scott: "a grid with headers in the columns").
+    while (auto* c = m_targets_grid.get_first_child()) m_targets_grid.remove(*c);
+    if (targets.empty()) return;
+
+    auto cell = [this](int col, int row, const std::string& markup, bool right,
+                       bool dim = false) {
+        auto* l = Gtk::make_managed<Gtk::Label>();
+        l->set_markup(markup);
+        l->set_xalign(right ? 1.0f : 0.0f);
+        if (dim) l->add_css_class("dim-label");
+        m_targets_grid.attach(*l, col, row);
+    };
+    const char* heads[] = {"Change", "Pages", "Gathering", "Signatures", "Sheets", "Shape"};
+    const bool  right[] = {true, true, false, true, true, false};
+    for (int c = 0; c < 6; ++c)
+        cell(c, 0, std::string("<b>") + heads[c] + "</b>", right[c], true);
+
+    int row = 1;
+    for (const core::PageTarget& t : targets) {
+        const bool here = t.is_current();
+        auto b = [here](const std::string& s) { return here ? "<b>" + s + "</b>" : s; };
+        const std::string change = here ? "here"
+                                 : (t.delta > 0 ? "+" : "\u2212") + std::to_string(std::abs(t.delta));
+        cell(0, row, b(change), true);
+        cell(1, row, "<b>" + std::to_string(t.pages) + "</b>", true);
+        cell(2, row, b(Glib::Markup::escape_text(t.plan.summary())), false);
+        cell(3, row, b(std::to_string(t.plan.signature_count())), true);
+        cell(4, row, b(std::to_string(t.plan.sheet_count())), true);
+        cell(5, row, t.uniform ? "<i>uniform</i>" : "mixed", false, !t.uniform);
+        ++row;
+    }
 }
 
 core::BindingMethod Shell::plan_binding() const {  // helper: the dropdown, decoded
@@ -755,6 +799,9 @@ bool Shell::open_project_folder(const std::string& folder, bool report) {
 
     m_project_folder = folder;
     m_project        = p;
+    // s011: the binder's plan comes back with the book. Set before open_pdf,
+    // whose rebuild_imposition resolves it.
+    m_plan_choice = core::choice_of(p.plan);
 
     // The manuscript comes from the FOLDER. `resolve_source` may report it
     // recovered by name rather than found; that is a line in the project label,
@@ -862,6 +909,7 @@ void Shell::sync_project_ui() {  // helper: title, project line, action sensitiv
                               "project\u2019s signatures/ folder.");
     sync_run();                // s010: the run follows the project and the plan
     sync_marks_ui();           // s010 3b: a project brings its own marks
+    sync_trim_ui();            // s011: and its own trim
     sync_navigator_values();   // s009 3b: the Book and Print values follow the project
 
     if (!open) {
@@ -913,7 +961,20 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
     m_first_odd_page = 0;
     if (m_imposed_view) m_imposed_view->set_book(nullptr);
 
-    if (!m_pdf.is_open()) { sync_imposed_ui(); return; }
+    if (!m_pdf.is_open()) { sync_plan_picker(); sync_imposed_ui(); return; }
+
+    // s011: THE PLAN IS THE BINDER'S CHOICE, resolved against this manuscript.
+    // Before s011 this was the advisor's top pick and nothing else, so a saved
+    // plan that was not the top pick came back as the top pick on reopen.
+    // resolve_plan is the one road from a choice to gatherings; the preview's
+    // document line, this imposition, the print run and the saved record all
+    // read m_plan, so they cannot disagree.
+    {
+        bool honoured = true;
+        m_plan = core::resolve_plan(m_pdf.pages(), plan_binding(), m_plan_choice, &honoured);
+        m_plan_honoured = honoured;
+    }
+    sync_plan_picker();
 
     // THE SWEEP. `core::impose` takes ONE source page size for the whole book,
     // so a document whose pages disagree would be imposed as though they did
@@ -928,16 +989,8 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
         return;
     }
 
-    // The plan comes from the SAME advisor call the preview's document line
-    // uses, so the signature size Scott reads on one page is the signature size
-    // the other page imposes. One fact, three surfaces.
-    core::ExtentReport r;
-    if (!core::assess_extent(m_pdf.pages(), plan_binding(), r)) {
-        sync_imposed_ui();
-        return;
-    }
-    const core::SignaturePlan plan = core::build_plan(r.plan.sizes, m_pdf.pages());
-    m_plan = plan;              // kept: the scope dropdown labels itself from it
+    if (m_plan.empty()) { sync_imposed_ui(); return; }
+    const core::SignaturePlan plan = m_plan;
 
     const core::Paper* paper = imposition_paper();
     const core::Press* press = imposition_press();
@@ -946,11 +999,12 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
     core::ImposeOptions opts;
     opts.source_width_pt  = sw;
     opts.source_height_pt = sh;
-    opts.marks            = m_project.marks;   // s010 3b: per book; defaults when no project
+    opts.marks            = live_marks();      // s010 3b: per book; s011: handed the trim
     m_book = core::impose(plan, *paper, *press, opts);
 
     if (m_imposed_view) {
         m_imposed_view->set_document(&m_pdf);
+        m_imposed_view->set_trim(m_project.waste_pt);   // s011: screen only
         m_imposed_view->set_book(&m_book);
     }
 
@@ -971,6 +1025,154 @@ void Shell::rebuild_imposition() {  // helper: run core::impose and hand it to t
                  m_book.creep_applied ? "applied" : "not applied");
 
     sync_imposed_ui();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// s011 -- the plan picker.
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+std::string plan_row_label(const core::PlanCandidate& c, bool top) {
+    // "13x16  --  13 signatures, 52 sheets" (+ padding) (+ "Quire's pick")
+    std::string s = c.summary() + "  —  " + std::to_string(c.signature_count()) +
+                    (c.signature_count() == 1 ? " signature, " : " signatures, ") +
+                    std::to_string(c.sheet_count()) + " sheets";
+    if (c.padding > 0)
+        s += ", " + std::to_string(c.padding) + " blank at the back";
+    if (top) s += "  (first choice)";
+    return s;
+}
+}  // namespace
+
+void Shell::sync_plan_picker() {  // helper: rows + note follow m_plan
+    m_syncing = true;
+    m_plan_rows.clear();
+    m_place_rows.clear();
+
+    const int n = m_pdf.is_open() ? m_pdf.pages() : 0;
+    std::vector<Glib::ustring> rows;
+    int sel = -1;
+    if (n > 0 && !m_plan.empty()) {
+        m_plan_rows = core::solve_plans(n, plan_binding());
+        const core::PlanChoice live = core::choice_of(m_plan);
+        // The plan in force is always on the list. A recorded plan the solver
+        // ranks past its shortlist is still the binder's, and dropping it from
+        // the menu would make it unselectable once he moved off it.
+        bool listed = false;
+        for (const auto& c : m_plan_rows) listed = listed || c.sizes == live.sizes;
+        if (!listed) {
+            core::PlanCandidate c;
+            c.sizes   = live.sizes;
+            c.padding = m_plan.padding();
+            m_plan_rows.push_back(c);
+        }
+        for (std::size_t i = 0; i < m_plan_rows.size(); ++i) {
+            rows.push_back(plan_row_label(m_plan_rows[i], i == 0));
+            if (m_plan_rows[i].sizes == live.sizes) sel = static_cast<int>(i);
+        }
+    }
+    if (rows.empty()) rows.push_back(n > 0 ? "Does not gather" : "No manuscript open");
+    // Replace a model only when its rows changed. A DropDown whose model is
+    // swapped while its own popover is closing is how the s011 first cut
+    // crashed (pick a row -> rebuild -> set_model under the popover).
+    auto same_rows = [](Gtk::DropDown& d, const std::vector<Glib::ustring>& want) {
+        auto sl = std::dynamic_pointer_cast<Gtk::StringList>(d.get_model());
+        if (!sl || sl->get_n_items() != want.size()) return false;
+        for (guint i = 0; i < want.size(); ++i)
+            if (sl->get_string(i) != want[i]) return false;
+        return true;
+    };
+    if (!same_rows(m_plan_drop, rows)) m_plan_drop.set_model(Gtk::StringList::create(rows));
+    m_plan_drop.set_selected(sel >= 0 ? static_cast<guint>(sel) : 0u);
+    m_plan_drop.set_sensitive(m_plan_rows.size() > 1);
+
+    // Placement: the five names, plus the recorded index when it is none of them.
+    std::vector<Glib::ustring> places;
+    for (auto p : {core::ShortSigPlacement::Front, core::ShortSigPlacement::Quarter,
+                   core::ShortSigPlacement::Halfway, core::ShortSigPlacement::ThreeQuarter,
+                   core::ShortSigPlacement::Back}) {
+        m_place_rows.push_back(p);
+        places.push_back(core::placement_name(p));
+    }
+    if (m_plan_choice.placement == core::ShortSigPlacement::Custom) {
+        m_place_rows.push_back(core::ShortSigPlacement::Custom);
+        places.push_back("After signature " + std::to_string(std::max(0, m_plan_choice.custom_index)));
+    }
+    if (!same_rows(m_place_drop, places)) m_place_drop.set_model(Gtk::StringList::create(places));
+    guint psel = 2;   // Halfway
+    for (std::size_t i = 0; i < m_place_rows.size(); ++i)
+        if (m_place_rows[i] == m_plan_choice.placement) psel = static_cast<guint>(i);
+    m_place_drop.set_selected(psel);
+
+    std::vector<int> order;
+    for (const auto& g : m_plan.signatures) order.push_back(g.pages);
+    const bool shorts = core::has_short_block(order);
+    m_place_drop.set_sensitive(shorts);
+    m_syncing = false;
+
+    // The note: where the short block landed, in pages, and anything the
+    // resolve had to say. Report, don't correct.
+    std::string note;
+    if (n > 0 && !m_plan.empty()) {
+        if (!m_plan_honoured)
+            note += "The plan chosen earlier no longer holds " + std::to_string(n) +
+                    " pages under " + core::binding_name(plan_binding()) +
+                    " binding; showing Quire's first choice.\n";
+        if (shorts) {
+            const int full = *std::max_element(order.begin(), order.end());
+            int first = -1, last = -1;
+            for (int i = 0; i < m_plan.signature_count(); ++i)
+                if (order[static_cast<std::size_t>(i)] != full) {
+                    if (first < 0) first = i;
+                    last = i;
+                }
+            const auto& a = m_plan.signatures[static_cast<std::size_t>(first)];
+            const auto& b = m_plan.signatures[static_cast<std::size_t>(last)];
+            note += (first == last ? "Signature " + std::to_string(first + 1)
+                                   : "Signatures " + std::to_string(first + 1) + "–" +
+                                         std::to_string(last + 1)) +
+                    " (pages " + std::to_string(a.start_page) + "–" +
+                    std::to_string(b.last_page()) + ") " +
+                    (first == last ? "is" : "are") + " the short gathering" +
+                    (first == last ? "" : "s") + " of " + std::to_string(m_plan.signature_count()) + ".";
+        } else {
+            note += "Every signature is " + std::to_string(order.front()) +
+                    " pages; there is no short gathering to place.";
+        }
+        if (m_plan.padding() > 0)
+            note += "\nQuire adds " + std::to_string(m_plan.padding()) +
+                    " blank page" + (m_plan.padding() == 1 ? "" : "s") +
+                    " at the back of the last signature.";
+    }
+    m_plan_note.set_text(note);
+}
+
+void Shell::on_plan_chosen() {  // handler: a shortlist row picked
+    if (m_syncing) return;
+    const auto i = m_plan_drop.get_selected();
+    if (i == GTK_INVALID_LIST_POSITION || i >= m_plan_rows.size()) return;
+    m_plan_choice.sizes = m_plan_rows[i].sizes;
+    if (auto lg = log::get(log::Area::Plan))
+        lg->info("picker: gather as {}", m_plan_rows[i].summary());
+    // Deferred: the dropdown is still inside its own selection signal, and the
+    // rebuild repaints both pickers.
+    Glib::signal_idle().connect_once([this]() { rebuild_imposition(); sync_page_ui(); });
+}
+
+void Shell::on_place_chosen() {  // handler: a placement picked
+    if (m_syncing) return;
+    const auto i = m_place_drop.get_selected();
+    if (i == GTK_INVALID_LIST_POSITION || i >= m_place_rows.size()) return;
+    if (m_place_rows[i] == m_plan_choice.placement) return;
+    m_plan_choice.placement = m_place_rows[i];
+    // Taking the plan in force as the sizes: moving the short block is a
+    // decision about THIS plan, not a request for the solver's top pick.
+    m_plan_choice.sizes = core::choice_of(m_plan).sizes;
+    if (auto lg = log::get(log::Area::Plan))
+        lg->info("picker: short signature {}", core::placement_name(m_plan_choice.placement));
+    // Deferred: the dropdown is still inside its own selection signal, and the
+    // rebuild repaints both pickers.
+    Glib::signal_idle().connect_once([this]() { rebuild_imposition(); sync_page_ui(); });
 }
 
 int Shell::scope_signature() const {  // helper: decode the scope dropdown

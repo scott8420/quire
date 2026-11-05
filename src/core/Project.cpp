@@ -209,7 +209,9 @@ std::string encode_project(const Project& p) {
         {"basename",           p.basename},
 
         // s010 3b: the collating marks, per book.
-        {"marks", {{"enabled", p.marks.enabled}, {"waste_pt", p.marks.waste_pt},
+        // s011: the trim, per book. Waste left `marks` here.
+        {"trim", {{"waste_pt", p.waste_pt}}},
+        {"marks", {{"enabled", p.marks.enabled},
                    {"kettle_pt", p.marks.kettle_pt}, {"clearance_pt", p.marks.clearance_pt},
                    {"width_pt", p.marks.width_pt}, {"min_step_pt", p.marks.min_step_pt},
                    {"gray", p.marks.gray}}},
@@ -326,6 +328,12 @@ bool decode_project(const std::string& text, Project& out, std::string& error) {
         p.marks.min_step_pt  = num(*mit, "min_step_pt", d.min_step_pt);
         p.marks.gray         = num(*mit, "gray", d.gray);
     }
+    // s011: the trim. An s010 file carries waste only under `marks`.
+    if (auto tit = j.find("trim"); tit != j.end() && tit->is_object())
+        p.waste_pt = num(*tit, "waste_pt", p.marks.waste_pt);
+    else
+        p.waste_pt = p.marks.waste_pt;
+    p.marks.waste_pt = p.waste_pt;
 
     out = p;
     return true;

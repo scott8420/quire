@@ -663,6 +663,117 @@ int main() {
         }
     }
 
+    // -- s011: the plan picker -------------------------------------------------
+    // The choice lives inside the stored plan; these pin that reading it back
+    // and resolving it again lands on the same gatherings, and that a choice
+    // which no longer fits is SAID (honoured=false), not silently swapped.
+    {
+        using core::ShortSigPlacement;
+        using core::BindingMethod;
+        // 232pp = 14x16 + 8. Every named placement round-trips.
+        for (ShortSigPlacement p : {ShortSigPlacement::Front, ShortSigPlacement::Quarter,
+                                    ShortSigPlacement::Halfway, ShortSigPlacement::ThreeQuarter,
+                                    ShortSigPlacement::Back}) {
+            const auto plan = core::build_plan({16,16,16,16,16,16,16,16,16,16,16,16,16,16,8}, 232, p);
+            bool exact = false;
+            const auto c = core::choice_of(plan, &exact);
+            const auto again = core::resolve_plan(232, BindingMethod::Sewn, c);
+            check(std::string("picker: ") + core::placement_name(p) + " round-trips",
+                  exact && c.placement == p && again.summary() == plan.summary(),
+                  again.summary());
+        }
+        // A short block at an index no name produces reads back as Custom.
+        {
+            const auto plan = core::build_plan({16,16,16,16,16,16,16,16,16,16,16,16,16,16,8},
+                                               232, ShortSigPlacement::Custom, 1);
+            bool exact = false;
+            const auto c = core::choice_of(plan, &exact);
+            check("picker: an unnamed index reads back as Custom",
+                  exact && c.placement == ShortSigPlacement::Custom && c.custom_index == 1);
+            check("picker: Custom resolves to the same order",
+                  core::resolve_plan(232, BindingMethod::Sewn, c).summary() == plan.summary());
+        }
+        // Uniform: nothing to place.
+        {
+            const auto plan = core::build_plan(std::vector<int>(13, 16), 208);
+            const auto c = core::choice_of(plan);
+            check("picker: a uniform 13x16 has no short block",
+                  !core::has_short_block(c.sizes) && c.sizes.size() == 13);
+        }
+        // A second-ranked candidate is honoured, not replaced by the top pick.
+        {
+            auto r = core::solve_plans(236, BindingMethod::Perfect);
+            bool ok = r.size() >= 2;
+            if (ok) {
+                core::PlanChoice c;
+                c.sizes = r[1].sizes;
+                bool honoured = false;
+                const auto plan = core::resolve_plan(236, BindingMethod::Perfect, c, &honoured);
+                const auto back = core::choice_of(plan);
+                ok = honoured && back.sizes == r[1].sizes && plan.valid(BindingMethod::Perfect);
+            }
+            check("picker: the binder's second choice survives resolve", ok);
+        }
+        // The manuscript grew past the recorded plan: top pick stands in, and says so.
+        {
+            core::PlanChoice c;
+            c.sizes = std::vector<int>(13, 16);       // 208
+            c.placement = ShortSigPlacement::Quarter;
+            bool honoured = true;
+            const auto plan = core::resolve_plan(212, BindingMethod::Sewn, c, &honoured);
+            check("picker: a plan that no longer holds the text is reported",
+                  !honoured && plan.total_pages() >= 212 && plan.valid(BindingMethod::Sewn),
+                  plan.summary());
+        }
+        // fits_extent keeps the solver's invariant.
+        check("picker: fits -- 14x16+8 holds 232", core::fits_extent(
+                  {16,16,16,16,16,16,16,16,16,16,16,16,16,16,8}, 232, BindingMethod::Sewn));
+        check("picker: fits -- a 4 is not sewn", !core::fits_extent(
+                  {16,16,16,16,16,16,16,16,16,16,16,16,16,16,4}, 228, BindingMethod::Sewn));
+        check("picker: fits -- a wholly blank gathering is refused", !core::fits_extent(
+                  {16,16,16,16,16,16,16,16,16,16,16,16,16,16,8}, 224, BindingMethod::Sewn));
+        check("picker: fits -- short of the text is refused", !core::fits_extent(
+                  std::vector<int>(13, 16), 209, BindingMethod::Sewn));
+    }
+
+    // -- s011: the trim ---------------------------------------------------------
+    // Screen-only; these pin the box and that the book's waste survives a save,
+    // including from an s010 file that carried it under `marks`.
+    {
+        core::ImposedSheet sh;
+        sh.width_pt = 792.0; sh.height_pt = 612.0; sh.fold_x_pt = 396.0;
+        core::TrimRect l, r;
+        bool ok = false;
+        core::trim_rects(sh, 9.0, l, r, ok);
+        check("trim: 5.5 x 8.5 leaf, 1/8 waste -> 5.25 x 8.25",
+              ok && l.w_pt == 378.0 && l.h_pt == 594.0 && r.w_pt == 378.0 && r.h_pt == 594.0);
+        check("trim: right leaf starts a waste past the fold, both a waste off the tail",
+              r.x_pt == 405.0 && l.x_pt == 9.0 && l.y_pt == 9.0 && r.y_pt == 9.0);
+        core::trim_rects(sh, 200.0, l, r, ok);
+        check("trim: a waste wider than half the leaf is refused", !ok);
+
+        core::Project a;
+        a.plan = core::build_plan(std::vector<int>(13, 16), 208);
+        a.waste_pt = 12.0;
+        core::Project b;
+        std::string err;
+        std::string text = core::encode_project(a);
+        check("trim: waste round-trips under \"trim\"",
+              core::decode_project(text, b, err) && b.waste_pt == 12.0 && b.marks.waste_pt == 12.0,
+              err);
+        // An s010 file: no "trim", waste under marks.
+        const auto at = text.find("\"trim\"");
+        bool legacy_ok = at != std::string::npos;
+        if (legacy_ok) {
+            text.replace(at, 6, "\"trix\"");   // the key renamed: decode no longer sees it
+            const auto m = text.find("\"enabled\"");
+            text.insert(m, "\"waste_pt\": 4.5, ");
+            core::Project c;
+            legacy_ok = core::decode_project(text, c, err) && c.waste_pt == 4.5;
+        }
+        check("trim: an s010 file's marks.waste_pt becomes the book's waste", legacy_ok, err);
+    }
+
     // -- s003: the target advisor ---------------------------------------------
     // The solver run backwards. These tests are anchored on Scott's own book
     // wherever they can be, because the advisor exists to serve a process we

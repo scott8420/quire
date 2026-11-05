@@ -64,6 +64,9 @@ public:
     // Index into ImposedBook::sheets -- a printed SIDE, which is the unit this
     // view paginates in. Clamped.
     void set_side(int side_index);
+
+    // s011: the trim, drawn on screen only (core::trim_rects). 0 draws none.
+    void set_trim(double waste_pt);
     int  side() const { return m_side; }
 
 private:
@@ -80,6 +83,7 @@ private:
     const PdfDoc*            m_doc  = nullptr;
     const core::ImposedBook* m_book = nullptr;
     int                      m_side = 0;
+    double                   m_waste_pt = 0.0;
 };
 
 }  // namespace quire

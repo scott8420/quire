@@ -39,7 +39,8 @@ namespace quire::core {
 
 struct MarkSettings {
     bool   enabled      = true;
-    double waste_pt     = 9.0;     // 1/8" all round (Scott)
+    double waste_pt     = 9.0;     // 1/8" all round (Scott). s011: HANDED IN from
+                                   // Project::waste_pt (the trim); not stored here.
     double kettle_pt    = 36.0;    // kettle stitch, from the trim: 1/2"
     double clearance_pt = 9.0;     // past the kettle stitch: 1/8"
     double width_pt     = 6.75;    // across the fold: 3/32"

@@ -93,10 +93,10 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     // preview's status line is repainted too.
     m_binding_drop.property_selected().signal_changed().connect([this]() {
         refresh_targets();
-        sync_page_ui();
         // The binding decides which signature sizes exist, so it decides the
         // plan, so it decides the imposition. Three surfaces, one input.
         rebuild_imposition();
+        sync_page_ui();   // s011: after, so the document line names the resolved plan
     });
 
     // ── The imposition's two inputs ─────────────────────────────────────────

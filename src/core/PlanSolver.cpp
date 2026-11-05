@@ -153,4 +153,77 @@ std::vector<PlanCandidate> solve_plans(int content_pages, BindingMethod method,
     return out;
 }
 
+
+// ── s011: the plan picker ────────────────────────────────────────────────────
+
+bool has_short_block(const std::vector<int>& sizes) {
+    if (sizes.size() < 2) return false;
+    const auto [lo, hi] = std::minmax_element(sizes.begin(), sizes.end());
+    return *lo != *hi;
+}
+
+PlanChoice choice_of(const SignaturePlan& plan, bool* exact) {
+    PlanChoice c;
+    if (exact) *exact = true;
+    if (plan.empty()) return c;
+
+    std::vector<int> order;
+    for (const auto& s : plan.signatures) order.push_back(s.pages);
+    c.sizes = order;
+    std::sort(c.sizes.begin(), c.sizes.end(), std::greater<int>());
+    if (!has_short_block(order)) return c;   // uniform: placement is moot
+
+    const int full = c.sizes.front();
+    int at = 0;                               // full-size gatherings before the first short
+    while (at < static_cast<int>(order.size()) && order[static_cast<std::size_t>(at)] == full) ++at;
+
+    // Halfway first: it is the default, and on a short book several names land
+    // on the same index -- the one Scott would have meant is the one he left.
+    static constexpr ShortSigPlacement kNamed[] = {
+        ShortSigPlacement::Halfway, ShortSigPlacement::Front, ShortSigPlacement::Back,
+        ShortSigPlacement::Quarter, ShortSigPlacement::ThreeQuarter,
+    };
+    for (ShortSigPlacement p : kNamed) {
+        const SignaturePlan rebuilt = build_plan(c.sizes, plan.content_pages, p);
+        bool same = rebuilt.signatures.size() == plan.signatures.size();
+        for (std::size_t i = 0; same && i < plan.signatures.size(); ++i)
+            same = rebuilt.signatures[i].pages == plan.signatures[i].pages;
+        if (same) { c.placement = p; return c; }
+    }
+    c.placement    = ShortSigPlacement::Custom;
+    c.custom_index = at;
+    const SignaturePlan rebuilt = build_plan(c.sizes, plan.content_pages,
+                                             ShortSigPlacement::Custom, at);
+    bool same = rebuilt.signatures.size() == plan.signatures.size();
+    for (std::size_t i = 0; same && i < plan.signatures.size(); ++i)
+        same = rebuilt.signatures[i].pages == plan.signatures[i].pages;
+    if (exact) *exact = same;
+    return c;
+}
+
+bool fits_extent(const std::vector<int>& sizes, int content_pages, BindingMethod method) {
+    if (sizes.empty() || content_pages <= 0) return false;
+    int total = 0, smallest = sizes.front();
+    for (int s : sizes) {
+        if (!sig_size_allowed(method, s)) return false;
+        total += s;
+        smallest = std::min(smallest, s);
+    }
+    const int padding = total - content_pages;
+    return padding >= 0 && padding < smallest;
+}
+
+SignaturePlan resolve_plan(int content_pages, BindingMethod method,
+                           const PlanChoice& choice, bool* honoured) {
+    if (honoured) *honoured = true;
+    std::vector<int> sizes = choice.sizes;
+    if (sizes.empty() || !fits_extent(sizes, content_pages, method)) {
+        if (!sizes.empty() && honoured) *honoured = false;
+        const auto top = solve_plans(content_pages, method);
+        if (top.empty()) return SignaturePlan{};
+        sizes = top.front().sizes;
+    }
+    return build_plan(sizes, content_pages, choice.placement, choice.custom_index);
+}
+
 }  // namespace quire::core

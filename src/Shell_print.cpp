@@ -573,15 +573,20 @@ void Shell::on_run_new() {  // handler: a stale run is kept aside, a fresh one s
 }
 
 // ── s010 3b: collating mark settings ────────────────────────────────────────
+core::MarkSettings Shell::live_marks() const {  // helper: the book's marks, handed its trim
+    core::MarkSettings m = m_project.marks;
+    m.waste_pt = m_project.waste_pt;   // s011: the trim owns the waste
+    return m;
+}
+
 void Shell::sync_marks_ui() {  // helper: controls + stair note follow the book
-    const core::MarkSettings& m = m_project.marks;
+    const core::MarkSettings m = live_marks();
     m_marks_syncing = true;
     m_marks_on.set_active(m.enabled);
     m_marks_gray.set_value(std::round(m.gray * 100.0));
-    m_marks_waste.set_value(m.waste_pt / 72.0);
     m_marks_kettle.set_value(m.kettle_pt / 72.0);
     m_marks_syncing = false;
-    for (auto* w : {static_cast<Gtk::Widget*>(&m_marks_gray), static_cast<Gtk::Widget*>(&m_marks_waste),
+    for (auto* w : {static_cast<Gtk::Widget*>(&m_marks_gray),
                     static_cast<Gtk::Widget*>(&m_marks_kettle)})
         w->set_sensitive(m.enabled);
 
@@ -617,9 +622,44 @@ void Shell::on_marks_changed() {  // handler: a mark setting moved
     core::MarkSettings& m = m_project.marks;
     m.enabled  = m_marks_on.get_active();
     m.gray     = m_marks_gray.get_value() / 100.0;
-    m.waste_pt = m_marks_waste.get_value() * 72.0;
     m.kettle_pt = m_marks_kettle.get_value() * 72.0;
     rebuild_imposition();   // the preview and the next export follow at once
+}
+
+// ── s011: the trim ──────────────────────────────────────────────────────────
+void Shell::sync_trim_ui() {  // helper: the waste + the trimmed size
+    m_trim_syncing = true;
+    m_trim_waste.set_value(m_project.waste_pt / 72.0);
+    m_trim_syncing = false;
+
+    std::string note;
+    if (m_book.empty()) {
+        note = "Nothing prints in the waste \u2014 trimmed or deckle. "
+               "The sheet view shows the trim; the printed files do not.";
+    } else {
+        const auto& sh = m_book.sheets.front();
+        core::TrimRect l, r;
+        bool ok = false;
+        core::trim_rects(sh, m_project.waste_pt, l, r, ok);
+        char b[240];
+        if (!ok)
+            std::snprintf(b, sizeof b, "The waste is wider than half the %.2f\" leaf.",
+                          sh.fold_x_pt / 72.0);
+        else
+            std::snprintf(b, sizeof b, "A %.2f \u00d7 %.2f\" leaf trims to %.3f \u00d7 %.3f\". "
+                          "Nothing prints in the waste \u2014 trimmed or deckle. "
+                          "The sheet view shows the trim; the printed files do not.",
+                          sh.fold_x_pt / 72.0, sh.height_pt / 72.0,
+                          l.w_pt / 72.0, l.h_pt / 72.0);
+        note = b;
+    }
+    m_trim_note.set_text(note);
+}
+
+void Shell::on_trim_changed() {  // handler: the waste moved
+    if (m_trim_syncing) return;
+    m_project.waste_pt = m_trim_waste.get_value() * 72.0;
+    rebuild_imposition();   // the marks and the view's trim follow at once
 }
 
 // ── s010 chunk 4: the printer editor ───────────────────────────────────────

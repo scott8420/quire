@@ -86,4 +86,50 @@ std::vector<PlanCandidate> solve_plans(int content_pages, BindingMethod,
 // consumers, declared once) applied to scoring.
 bool better_plan(const PlanCandidate& a, const PlanCandidate& b);
 
+// ─────────────────────────────────────────────────────────────────────────────
+// s011 -- the plan picker. THE SOLVER PROPOSES; THE BINDER DECIDES, and now the
+// decision has somewhere to live.
+//
+// A choice is the two halves the header comment above keeps apart: WHICH
+// multiset (the solver's question) and WHERE the short block goes (the
+// binder's). It is not stored as a field of its own. The project already stores
+// the plan explicitly -- start page and extent per gathering, "the plan is what
+// was folded" (core/Project.hpp) -- so the choice is READ BACK out of that plan
+// with `choice_of` rather than written beside it, and there is one fact, not
+// two that can disagree.
+//
+// `resolve_plan` is the only road from a choice to a SignaturePlan, so the
+// preview, the imposition, the print run and the saved record all get the same
+// gatherings. When the choice no longer fits the manuscript (the PDF grew, the
+// binding changed) it falls back to the solver's top pick AT THE SAME
+// PLACEMENT and says so through `honoured` -- report, don't correct: the
+// caller tells the binder his recorded plan no longer holds the text.
+// ─────────────────────────────────────────────────────────────────────────────
+struct PlanChoice {
+    std::vector<int>  sizes;                 // empty = the solver's top pick
+    ShortSigPlacement placement    = ShortSigPlacement::Halfway;
+    int               custom_index = -1;     // only for Custom
+};
+
+// The choice an ordered plan embodies. Sizes descending; placement is the named
+// one that rebuilds the same order (Halfway preferred on a tie, being the
+// default), else Custom with the insertion index. A plan whose short gatherings
+// are not one contiguous block has no choice that rebuilds it: `exact` is set
+// false and the placement is where the first short one sits.
+PlanChoice choice_of(const SignaturePlan&, bool* exact = nullptr);
+
+// Does this multiset legally gather `content_pages` under the method? Every
+// size allowed, the text held, and padding below the smallest gathering (the
+// no-redundant-signature invariant, order-independent form).
+bool fits_extent(const std::vector<int>& sizes, int content_pages, BindingMethod);
+
+// The plan Quire imposes. `honoured` is false when the choice named sizes that
+// no longer fit and the top pick stood in.
+SignaturePlan resolve_plan(int content_pages, BindingMethod, const PlanChoice&,
+                           bool* honoured = nullptr);
+
+// Does the plan have a short block to place at all? (Some size differs from
+// the largest, and there is at least one full-size gathering to place it among.)
+bool has_short_block(const std::vector<int>& sizes);
+
 }  // namespace quire::core

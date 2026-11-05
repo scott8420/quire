@@ -187,8 +187,21 @@ void Shell::build_plan_page() {  // zone: the target advisor
     m_targets_label.set_xalign(0.0f);
     m_targets_label.set_yalign(0.0f);
     m_targets_label.set_max_width_chars(40);
+    // s011: the targets are a table now -- headed columns, at Scott's ask --
+    // with the verdict above it and the nearest-uniform line below.
+    m_targets_grid.set_column_spacing(18);
+    m_targets_grid.set_row_spacing(2);
+    m_targets_grid.set_margin_start(12);
+    m_targets_grid.set_margin_top(6);
+    m_targets_tail.set_wrap(true);
+    m_targets_tail.set_xalign(0.0f);
+    m_targets_tail.set_margin_top(8);
+    auto* advice_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 0);
+    advice_box->append(m_targets_label);
+    advice_box->append(m_targets_grid);
+    advice_box->append(m_targets_tail);
     auto* advice = Gtk::make_managed<Gtk::Expander>("Extents that gather clean");
-    advice->set_child(m_targets_label);
+    advice->set_child(*advice_box);
     m_plan_page.append(*advice);
 }
 
@@ -473,6 +486,43 @@ void Shell::build_section_pages() {  // zone: one viewer page per section
         p->append(m_doc_label);
         p->append(*page_field("Extent and binding"));
         p->append(m_plan_page);
+        // s011: the plan picker -- the solver proposes, the binder decides.
+        p->append(*page_field("Signature plan"));
+        {
+            auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+            m_plan_drop.set_hexpand(true);
+            row->append(*Gtk::make_managed<Gtk::Label>("Gather as"));
+            row->append(m_plan_drop);
+            row->append(*Gtk::make_managed<Gtk::Label>("Short signature"));
+            row->append(m_place_drop);
+            p->append(*row);
+            prose(m_plan_note);
+            m_plan_note.add_css_class("dim-label");
+            p->append(m_plan_note);
+            m_plan_drop.property_selected().signal_changed().connect(
+                [this]() { on_plan_chosen(); });
+            m_place_drop.property_selected().signal_changed().connect(
+                [this]() { on_place_chosen(); });
+        }
+        // s011: the trim. Nothing prints in the waste; the view shows it.
+        p->append(*page_field("Trim"));
+        {
+            auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+            m_trim_waste.set_adjustment(Gtk::Adjustment::create(0.125, 0.0, 0.5, 0.0625, 0.25));
+            m_trim_waste.set_digits(4);
+            m_trim_waste.set_numeric(true);
+            m_trim_waste.set_width_chars(5);
+            row->append(*Gtk::make_managed<Gtk::Label>("Waste"));
+            row->append(m_trim_waste);
+            auto* u = Gtk::make_managed<Gtk::Label>("in on every edge");
+            u->add_css_class("dim-label");
+            row->append(*u);
+            p->append(*row);
+            prose(m_trim_note);
+            m_trim_note.add_css_class("dim-label");
+            p->append(m_trim_note);
+            m_trim_waste.signal_value_changed().connect([this]() { on_trim_changed(); });
+        }
         // s010 3b: the collating marks -- Scott's bench numbers as defaults.
         p->append(*page_field("Collating marks"));
         {
@@ -495,14 +545,13 @@ void Shell::build_section_pages() {  // zone: one viewer page per section
                 row2->append(*u);
             };
             num(m_marks_gray,   10, 100, 5,     0, "Tone", "%");
-            num(m_marks_waste,  0, 0.5, 0.0625, 4, "Waste", "in");
             num(m_marks_kettle, 0, 1.5, 0.0625, 4, "Kettle stitch", "in from trim");
             p->append(*row2);
             prose(m_marks_note);
             m_marks_note.add_css_class("dim-label");
             p->append(m_marks_note);
             m_marks_on.signal_toggled().connect([this]() { on_marks_changed(); });
-            for (auto* sb : {&m_marks_gray, &m_marks_waste, &m_marks_kettle})
+            for (auto* sb : {&m_marks_gray, &m_marks_kettle})
                 sb->signal_value_changed().connect([this]() { on_marks_changed(); });
         }
         p->append(*page_field("Project"));
