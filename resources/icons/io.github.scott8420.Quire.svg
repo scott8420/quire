@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- The launcher icon (install.sh). Full colour, unlike the in-app symbolic
+       logo: a launcher shows it on light or dark, and does not recolour.
+       An ivory quire on an oxblood tile. Swap with the real mark later; keep
+       the filename. The mark is quire-logo-symbolic.svg's paths, scaled x6. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a5432f"/>
+      <stop offset="1" stop-color="#7a2a1e"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#tile)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="23.5" fill="none"
+        stroke="#000" stroke-opacity="0.25"/>
+  <g transform="translate(16 18) scale(6)" fill="#f6efe0">
+    <path d="M7.45 2.80 C5.70 2.03 3.60 1.80 1.75 2.07 C1.42 2.11 1.20 2.33 1.20 2.58
+             L1.20 8.45 C1.20 8.76 1.56 8.99 1.95 8.94 C3.60 8.75 5.85 8.98 7.45 9.65 Z"/>
+    <path d="M8.55 2.80 C10.30 2.03 12.40 1.80 14.25 2.07 C14.58 2.11 14.80 2.33 14.80 2.58
+             L14.80 8.45 C14.80 8.76 14.44 8.99 14.05 8.94 C12.40 8.75 10.15 8.98 8.55 9.65 Z"/>
+    <rect x="2.40" y="11.00" width="11.20" height="1.50" rx="0.75"/>
+    <rect x="3.70" y="13.40" width="8.60"  height="1.50" rx="0.75"/>
+  </g>
+</svg>
